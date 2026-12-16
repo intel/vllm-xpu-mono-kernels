@@ -9,6 +9,7 @@ independent `libmono_<model>.so`, and registers its ops in its own namespace
 
 | Model folder | Target | Status | Dynamic decode rows |
 |---|---|---|---|
+| `qwen3_5_35b_a3b_fp8_tp2_xe2` | Qwen3.5 / Qwen3.6 35B-A3B MoE (online FP8 per-tensor), TP2, Xe2 (B70) | `active` | `1, 2, 4, 8` decode and MTP verify steps of 2x2 .. 8x8 rows x tokens (larger batches & prefill run stock) |
 
 ## Layout
 
@@ -40,7 +41,7 @@ Requires Intel DPC++ (`icpx`) and PyTorch XPU. Each model folder lists what else
 it needs in its `build.json` (`requires_env`: environment variables such as the
 path of a source checkout it builds against); a model whose requirements are
 missing is skipped. `MONO_MODELS=<folder>[,<folder>...]` builds only those
-folders.
+folders (`qwen3_5` needs nothing else: plain SYCL + joint_matrix, DPC++ 2026.1 or newer).
 
 ```bash
 pip install --no-build-isolation --no-deps -e .
@@ -63,5 +64,14 @@ VLLM_PLUGINS=xpu_mono vllm serve <model> <the model's deployment flags> --monoke
 pytest -v --noconftest tests/test_vllm_plugin.py
 ```
 
-Each model folder has its own kernel tests under `models/<family>/tests/` (see
-its README).
+```bash
+# Qwen3.5 35B-A3B FP8 TP2: single-card kernel tests, then TP2 + fault injection (2x B70)
+cd models/qwen3_5
+PYTHONPATH=. MONO_Q35_TEST_DEVICE=0 pytest -v --noconftest tests/test_mono_q35_interface.py tests/test_mono_q35_layers.py tests/test_mono_q35_shard_topk.py
+PYTHONPATH=. MONO_Q35_TP2_DEVICES=0,1 pytest -v --noconftest tests/test_mono_q35_tp2.py
+
+# End to end (two B70 GPUs, a vLLM with the provider seam, a Qwen3.6-35B-A3B checkpoint)
+VLLM_XPU_MONO_TEST_MODEL=<path> PYTHONPATH=. pytest -v --noconftest tests/test_e2e_q35.py
+```
+
+Each model folder has its own README with its supported deployments.

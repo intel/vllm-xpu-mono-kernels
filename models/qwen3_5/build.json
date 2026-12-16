@@ -1,0 +1,7 @@
+{
+  "isa": "xe2",
+  "requires_env": [],
+  "libraries": ["qwen3_5_35b_a3b_fp8_tp2_xe2"],
+  "default_aot_devices": "bmg,bmg-g31-a0",
+  "notes": "plain SYCL + joint_matrix kernels (no vllm-xpu-kernels / cutlass-sycl headers); needs DPC++ with spir64_gen AOT for Battlemage and the Level Zero loader (IPC)"
+}

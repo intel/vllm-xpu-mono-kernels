@@ -66,6 +66,29 @@ function(mono_add_model_library)
     list(APPEND _link "SHELL:-Xsycl-target-backend=spir64 \"${M_BACKEND_OPTIONS}\"")
   endif()
   target_link_options(${_target} PRIVATE ${_link} ${M_LINK_OPTIONS})
+  if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "IntelLLVM")
+    # Host-only security hardening via -Xarch_host so SYCL spir64_gen device
+    # codegen and kernel performance remain unaffected.
+    target_compile_options(
+      ${_target}
+      PRIVATE
+        -Wformat
+        -Wformat-security
+        -Werror=format-security
+        -Wimplicit-fallthrough
+        "$<$<NOT:$<CONFIG:Debug>>:SHELL:-Xarch_host -D_FORTIFY_SOURCE=3>"
+        "$<$<NOT:$<CONFIG:Debug>>:SHELL:-Xarch_host -D_GLIBCXX_ASSERTIONS>"
+        "$<$<NOT:$<CONFIG:Debug>>:SHELL:-Xarch_host -fstack-protector-strong>"
+        "$<$<NOT:$<CONFIG:Debug>>:SHELL:-Xarch_host -fstack-clash-protection>"
+        "$<$<NOT:$<CONFIG:Debug>>:SHELL:-Xarch_host -fcf-protection=full>"
+    )
+    target_link_options(
+      ${_target}
+      PRIVATE
+        "$<$<NOT:$<CONFIG:Debug>>:-Wl,-z,noexecstack>"
+        "$<$<NOT:$<CONFIG:Debug>>:-Wl,-z,relro,-z,now>"
+    )
+  endif()
   target_link_libraries(${_target} PRIVATE ${TORCH_LIBRARIES} ${C10_XPU_LIB}
                                            ${TORCH_XPU_LIB} ze_loader)
   message(STATUS "vllm-xpu-mono: model ${M_NAME} (AOT '${_aot}')")

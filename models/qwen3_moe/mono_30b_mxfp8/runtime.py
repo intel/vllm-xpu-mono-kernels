@@ -20,6 +20,21 @@ def _kv(attn) -> torch.Tensor:
     return kv
 
 
+
+def _is_xe3_prepacked(experts: Any, w13: torch.Tensor) -> bool:
+    if getattr(w13, "xpu_b_prepacked", False):
+        return True
+    for holder in (experts, getattr(experts, "routed_experts", None)):
+        qm = getattr(holder, "quant_method", None)
+        mk = getattr(qm, "moe_kernel", None)
+        fe = getattr(mk, "fused_experts", None)
+        impl = getattr(fe, "fused_moe_impl", None)
+        if impl is not None and getattr(impl, "b_prepacked", False):
+            impl_w13 = getattr(impl, "w13", None)
+            if impl_w13 is None or impl_w13.data_ptr() == w13.data_ptr():
+                return True
+    return False
+
 class Layer:
     def __init__(self, layer: nn.Module, kid: int, runtime: "Runtime"):
         self.layer, self.kid, self.rt = layer, kid, runtime
@@ -66,7 +81,7 @@ class Layer:
             reasons.append(f"{self.name}: qkv / o_proj / experts other than fp8 e4m3fn")
         if any(s.element_size() != 1 for s in (t[3], t[12], t[15], t[17])):
             reasons.append(f"{self.name}: MXFP8 weight scales other than 1-byte e8m0")
-        if not getattr(t[14], "xpu_b_prepacked", False):
+        if not _is_xe3_prepacked(self.layer.mlp.experts, t[14]):
             reasons.append(
                 f"{self.name}: w13_weight is not Xe3 prepacked "
                 "(requires XpuFusedMoe.prepack_weights in process_weights_after_loading)"

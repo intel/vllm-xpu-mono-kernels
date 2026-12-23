@@ -194,6 +194,20 @@ def test_cri_runtime_kv_view_prepack_and_slot_mapping(monkeypatch):
     reasons_unpacked = layer_wrap.weight_reasons()
     assert any("prepacked" in r for r in reasons_unpacked)
 
+    # Upstream vLLM passes a float4_e2m1fn_x2 view of w13 to XpuFusedMoe so
+    # prepacking is tracked on fused_moe_impl rather than on w13_weight itself.
+    fake_layer.mlp.experts.routed_experts = SimpleNamespace(
+        quant_method=SimpleNamespace(
+            moe_kernel=SimpleNamespace(
+                fused_experts=SimpleNamespace(
+                    fused_moe_impl=SimpleNamespace(b_prepacked=True, w13=w13.view(torch.uint8))
+                )
+            )
+        )
+    )
+    assert layer_wrap.weight_reasons() == []
+    delattr(fake_layer.mlp.experts, "routed_experts")
+
     w13.xpu_b_prepacked = True
     assert layer_wrap.weight_reasons() == []
 

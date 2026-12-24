@@ -95,7 +95,7 @@ packages.extend(
 
 setup(
     name="vllm-xpu-mono",
-    version="0.2.0",
+    version="0.1.0",
     packages=packages,
     package_dir={"vllm_xpu_mono.models": "models"},
     ext_modules=extensions(),

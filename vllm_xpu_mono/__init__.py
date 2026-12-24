@@ -9,4 +9,4 @@ static startup refusal, dynamic per-step planning, fail-stop guards, and the
 seam when available, or falling back to architecture override).
 """
 
-__version__ = "0.2.0"
+__version__ = "0.1.0"

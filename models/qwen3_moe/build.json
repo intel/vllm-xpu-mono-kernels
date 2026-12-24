@@ -1,13 +1,13 @@
 {
   "libraries": {
-    "qwen3_moe_235b_mxfp4_tp4_xe3": {
+    "qwen3_moe_235b_mxfp4_tp4_xe3p": {
       "isa": "xe3p",
       "requires_env": [
         "VLLM_XPU_KERNELS_SRC"
       ],
       "implementation": "mono_235b_mxfp4"
     },
-    "qwen3_moe_30b_mxfp8_tp1_xe3": {
+    "qwen3_moe_30b_mxfp8_tp1_xe3p": {
       "isa": "xe3p",
       "requires_env": [
         "VLLM_XPU_KERNELS_SRC"

@@ -9,8 +9,8 @@ variant builds its own `libmono_<variant>.so` and registers ops under
 
 | Variant | Target | Status | Dynamic decode rows |
 |---|---|---|---|
-| `qwen3_moe_235b_mxfp4_tp4_xe3` | Qwen3-235B-A22B MXFP4, TP4, Xe3p (CRI) | `active` | `1, 2, 4, 8, 16` (larger batches & prefill run stock) |
-| `qwen3_moe_30b_mxfp8_tp1_xe3` | Qwen3-30B-A3B MXFP8 (FP8 attn), TP1, Xe3p (CRI) | `active` | `1, 2, 4, 8` (larger batches & prefill run stock) |
+| `qwen3_moe_235b_mxfp4_tp4_xe3p` | Qwen3-235B-A22B MXFP4, TP4, Xe3p (CRI) | `active` | `1, 2, 4, 8, 16` (larger batches & prefill run stock) |
+| `qwen3_moe_30b_mxfp8_tp1_xe3p` | Qwen3-30B-A3B MXFP8 (FP8 attn), TP1, Xe3p (CRI) | `active` | `1, 2, 4, 8` (larger batches & prefill run stock) |
 
 ## Layout
 
@@ -32,7 +32,7 @@ models/
     mono_235b_mxfp4/       # 235B MXFP4 TP4
       ops.py               # PyTorch operator wrappers
       runtime.py           # vLLM model and layer integration
-      csrc/                # bindings, interface and xe_3/ kernels
+      csrc/                # bindings, interface and xe_3p/ kernels
     mono_30b_mxfp8/        # 30B MXFP8 TP1 (same layout)
     tests/                 #   single-card & TP4 kernel tests
 tests/

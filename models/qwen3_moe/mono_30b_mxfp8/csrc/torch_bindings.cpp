@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Registers the Qwen3-30B-A3B MXFP8 TP1 mono decode ops in
-// torch.ops.xpu_mono_qwen3_moe_30b_mxfp8_tp1_xe3 (MONO_OP_NAMESPACE).
+// torch.ops.xpu_mono_qwen3_moe_30b_mxfp8_tp1_xe3p (MONO_OP_NAMESPACE).
 #include "mono_library.h"
 
 #include "interface.h"

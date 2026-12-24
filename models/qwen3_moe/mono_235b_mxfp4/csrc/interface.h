@@ -8,7 +8,7 @@
 //
 // The ops are registered into torch.ops._xpu_C (torch_bindings.cpp, a library
 // fragment next to vllm-xpu-kernels' own ops). Checked here (the device must
-// be CRI with at least 32 Xe cores), implemented in xe_3/. Python wrapper:
+// be CRI with at least 32 Xe cores), implemented in xe_3p/. Python wrapper:
 // vllm_xpu_mono_decode.
 //
 // Use (one process per GPU, TP ranks 0..3, the same calls in the same order
@@ -58,7 +58,7 @@ int64_t mono_q3moe_ipc_open(
 int64_t mono_q3moe_ipc_ptr(int64_t handle, int64_t peer_rank);
 int64_t mono_q3moe_mbox_bytes();
 
-// tensors: see xe_3/ops.cpp (register_layer). tp: 4, or 1 for
+// tensors: see xe_3p/ops.cpp (register_layer). tp: 4, or 1 for
 // single-card tests (no all-reduce; mbox / peers unused).
 void mono_q3moe_register_layer(
     int64_t layer,

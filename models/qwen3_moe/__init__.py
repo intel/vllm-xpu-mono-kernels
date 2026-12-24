@@ -12,7 +12,7 @@ NAME = "qwen3_moe"
 _PKG = f"vllm_xpu_mono.models.{NAME}"
 
 SPEC_235B_MXFP4_TP4 = MonoModelSpec(
-    name="qwen3_moe_235b_mxfp4_tp4_xe3",
+    name="qwen3_moe_235b_mxfp4_tp4_xe3p",
     description="Qwen3-235B-A22B MXFP4, TP4, Xe3p (CRI)",
     owner="vllm-xpu",
     status="active",
@@ -44,7 +44,7 @@ SPEC_235B_MXFP4_TP4 = MonoModelSpec(
 
 # Qwen3-30B-A3B MXFP8 (FP8 attn), TP1, Xe3p (CRI)
 SPEC_30B_MXFP8_TP1 = MonoModelSpec(
-    name="qwen3_moe_30b_mxfp8_tp1_xe3",
+    name="qwen3_moe_30b_mxfp8_tp1_xe3p",
     description="Qwen3-30B-A3B MXFP8 (FP8 attn), TP1, Xe3p (CRI)",
     owner="vllm-xpu",
     status="active",

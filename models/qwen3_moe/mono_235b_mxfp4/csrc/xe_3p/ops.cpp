@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "types.hpp"
-#include "xe3.h"
+#include "xe3p.h"
 
 namespace mono_q3moe {
 extern template void launch<1>(sycl::queue&, const Ptrs&, const Scratch&);

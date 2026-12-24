@@ -15,7 +15,7 @@ pytestmark = pytest.mark.skipif(
     not torch.xpu.is_available()
     or not ops.is_available()
     or not ops.supports(DEVICE),
-    reason="needs a CRI GPU and a built libmono_qwen3_moe_30b_mxfp8_tp1_xe3.so",
+    reason="needs a CRI GPU and a built libmono_qwen3_moe_30b_mxfp8_tp1_xe3p.so",
 )
 
 BLOCKS = 2048

@@ -93,8 +93,8 @@ def _clean(monkeypatch):
 
 def test_registry_discovers_qwen3_235b_spec():
     specs = registry.specs()
-    assert "qwen3_moe_235b_mxfp4_tp4_xe3" in specs
-    spec = specs["qwen3_moe_235b_mxfp4_tp4_xe3"]
+    assert "qwen3_moe_235b_mxfp4_tp4_xe3p" in specs
+    spec = specs["qwen3_moe_235b_mxfp4_tp4_xe3p"]
     assert spec.status == "active"
     assert spec.decode_rows == (1, 2, 4, 8, 16)
     assert "Qwen3MoeForCausalLM" in spec.architectures
@@ -104,14 +104,14 @@ def test_provider_seam_registration_and_static_selection():
     assert plugin_provider.has_provider_seam()
     plugin_provider.register_providers()
     providers = sd.decode_providers("Qwen3MoeForCausalLM", "xpu")
-    assert [p.name for p in providers] == ["qwen3_moe_235b_mxfp4_tp4_xe3", "qwen3_moe_30b_mxfp8_tp1_xe3"]
+    assert [p.name for p in providers] == ["qwen3_moe_235b_mxfp4_tp4_xe3p", "qwen3_moe_30b_mxfp8_tp1_xe3p"]
     assert providers[0].priority == 100
     assert providers[0].auto is True
 
     # Valid TP4 config -> selected under --monokernel
     selected = sd.resolve_decode_provider(_q3moe_config())
     assert selected is not None
-    assert selected.name == "qwen3_moe_235b_mxfp4_tp4_xe3"
+    assert selected.name == "qwen3_moe_235b_mxfp4_tp4_xe3p"
 
 
 def test_static_gate_eager_sp_tpsp_compatibility():
@@ -122,7 +122,7 @@ def test_static_gate_eager_sp_tpsp_compatibility():
         "parallel_config.use_eager_sequence_parallel": True,
         "parallel_config.eager_sp_threshold": 256,
     })
-    assert sd.resolve_decode_provider(cfg_ok).name == "qwen3_moe_235b_mxfp4_tp4_xe3"
+    assert sd.resolve_decode_provider(cfg_ok).name == "qwen3_moe_235b_mxfp4_tp4_xe3p"
 
     # Eager SP with threshold <= 4: REFUSED
     cfg_bad = _q3moe_config(**{

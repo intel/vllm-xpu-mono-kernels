@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""PyTorch operator wrappers for ``qwen3_moe_30b_mxfp8_tp1_xe3``."""
+"""PyTorch operator wrappers for ``qwen3_moe_30b_mxfp8_tp1_xe3p``."""
 
 from typing import Optional, Sequence
 
@@ -7,7 +7,7 @@ import torch
 
 from vllm_xpu_mono.loader import load_ops
 
-NAME = "qwen3_moe_30b_mxfp8_tp1_xe3"
+NAME = "qwen3_moe_30b_mxfp8_tp1_xe3p"
 ROW_BUCKETS = (1, 2, 4, 8, 16)
 OPS = (
     "mono_q3moe_30b_supported",

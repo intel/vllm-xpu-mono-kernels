@@ -28,11 +28,11 @@ function(add_qwen3_xe3p_variant name tile)
     message(FATAL_ERROR "${name}: VLLM_XPU_KERNELS_SRC must provide ${tile}")
   endif()
   set(src "${CMAKE_CURRENT_SOURCE_DIR}/${MONO_IMPL_${name}}/csrc")
-  file(GLOB kernels CONFIGURE_DEPENDS "${src}/xe_3/*.cpp")
+  file(GLOB kernels CONFIGURE_DEPENDS "${src}/xe_3p/*.cpp")
   mono_add_model_library(
     NAME ${name}
     SOURCES ${kernels} ${src}/interface.cpp ${src}/torch_bindings.cpp
-    INCLUDES ${src} ${src}/xe_3 ${VXK} ${VXK}/csrc ${CUTLASS}/include
+    INCLUDES ${src} ${src}/xe_3p ${VXK} ${VXK}/csrc ${CUTLASS}/include
              ${CUTLASS}/tools/util/include ${CUTLASS}/applications
     DEFINES VLLM_GRF_SIZE=512 CUTLASS_ENABLE_HEADERS_ONLY CUTLASS_ENABLE_SYCL
             CUTLASS_VERSIONS_GENERATED
@@ -43,5 +43,5 @@ function(add_qwen3_xe3p_variant name tile)
                  "SHELL:-Xs \"-options \\\"-igc_opts 'VectorAliasBBThreshold=10000'\\\"\"")
 endfunction()
 
-add_qwen3_xe3p_variant(qwen3_moe_235b_mxfp4_tp4_xe3 xe_moe_decode_mxfp4.hpp)
-add_qwen3_xe3p_variant(qwen3_moe_30b_mxfp8_tp1_xe3 xe_moe_decode_mxfp8.hpp)
+add_qwen3_xe3p_variant(qwen3_moe_235b_mxfp4_tp4_xe3p xe_moe_decode_mxfp4.hpp)
+add_qwen3_xe3p_variant(qwen3_moe_30b_mxfp8_tp1_xe3p xe_moe_decode_mxfp8.hpp)

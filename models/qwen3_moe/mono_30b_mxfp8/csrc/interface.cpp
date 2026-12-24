@@ -6,7 +6,7 @@
 
 #include "csrc/utils.h"  // vllm-xpu-kernels: vllm::xpu::is_cri
 #include "interface.h"
-#include "xe_3/xe3.h"
+#include "xe_3p/xe3p.h"
 
 namespace vllm::mono_q3moe_30b_mxfp8 {
 

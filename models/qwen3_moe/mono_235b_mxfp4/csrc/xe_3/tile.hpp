@@ -20,13 +20,14 @@ namespace gpu::cutlass_kernel::grouped_gemm::mxfp4_decode {
 
 // run_tile (one (expert, N tile), its K loop split over KGroups subgroup
 // groups) with the B columns of each subgroup taken through `nmap`.
-template <class Policy, int Prefetch, int KGroups, class NMap>
-CUTE_DEVICE void run_tile_nmap(
+template <class Policy, int Prefetch, int KGroups, class NMap, class Epilogue>
+CUTE_DEVICE void run_tile_nmap_epilogue(
     GreedyKernelArguments const& args,
     greedy::PlanRecord rec,
     int n_tile,
     float* group_sums,
-    NMap nmap) {
+    NMap nmap,
+    Epilogue&& epilogue) {
   using Cfg = typename Policy::Base;
   using ElementA = typename Cfg::ElementA;
   using ElementB = typename Cfg::ElementB;
@@ -224,16 +225,32 @@ CUTE_DEVICE void run_tile_nmap(
             tCrD(i);
     }
     sycl::group_barrier(item.get_group());
-    if (kgroup > 0) return;
-    CUTE_UNROLL
-    for (int g = 1; g < KGroups; ++g) {
+    if (kgroup == 0) {
       CUTE_UNROLL
-      for (int i = 0; i < kAcc; ++i)
-        tCrD(i) += group_sums[((g - 1) * kAcc + i) * kGroupThreads + local_id];
+      for (int g = 1; g < KGroups; ++g) {
+        CUTE_UNROLL
+        for (int i = 0; i < kAcc; ++i)
+          tCrD(i) += group_sums[((g - 1) * kAcc + i) * kGroupThreads + local_id];
+      }
     }
   }
-  moe_greedy_epilogue<void, false, false, false>(
-      tCrD, D, D, gD, mma, local_id, false, false);
+  epilogue(tCrD, D, gD, mma, local_id, kgroup);
+}
+
+template <class Policy, int Prefetch, int KGroups, class NMap>
+CUTE_DEVICE void run_tile_nmap(
+    GreedyKernelArguments const& args,
+    greedy::PlanRecord rec,
+    int n_tile,
+    float* group_sums,
+    NMap nmap) {
+  run_tile_nmap_epilogue<Policy, Prefetch, KGroups>(
+      args, rec, n_tile, group_sums, nmap,
+      [&](auto& tCrD, auto& D, auto const& gD, auto const& mma, int local_id, int kgroup) {
+        if (kgroup > 0) return;
+        moe_greedy_epilogue<void, false, false, false>(
+            tCrD, D, D, gD, mma, local_id, false, false);
+      });
 }
 
 }  // namespace gpu::cutlass_kernel::grouped_gemm::mxfp4_decode

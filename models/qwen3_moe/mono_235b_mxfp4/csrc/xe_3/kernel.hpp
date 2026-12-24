@@ -73,12 +73,16 @@ constexpr uint64_t WAIT_CYCLES = 1ull << 32;
 // experts, +3.5 at random routing). run_tile's K-step prefetch distance: 2
 // for the narrow tiles (0: +13 us a layer, 3 .. 8 slower than 2), none for w2
 // (3 K steps; 1, 2: +1 .. 2 us).
-constexpr int NARROW_N = 128, WIDE_N = 1024, KGROUPS = 2;
+constexpr int NARROW_N = 128, W13_256_N = 256, WIDE_N = 1024, KGROUPS = 2;
 constexpr int NARROW_PF = 2, WIDE_PF = 0;
 using TN8 = gg::GreedyTilePolicy<gg::GreedyDtype::MXFP4, 8, NARROW_N, 128, true,
                                  1, 8>;
 using TN16 = gg::GreedyTilePolicy<gg::GreedyDtype::MXFP4, 16, NARROW_N, 128,
                                   true, 1, 8>;
+using TN256_8 = gg::GreedyTilePolicy<gg::GreedyDtype::MXFP4, 8, W13_256_N, 128,
+                                     true, 1, 16>;
+using TN256_16 = gg::GreedyTilePolicy<gg::GreedyDtype::MXFP4, 16, W13_256_N, 128,
+                                      true, 1, 16>;
 using TW8 = gg::GreedyTilePolicy<gg::GreedyDtype::MXFP4W2, 8, WIDE_N, 128,
                                  true, 1, 16>;
 using TW16 = gg::GreedyTilePolicy<gg::GreedyDtype::MXFP4W2, 16, WIDE_N, 128,
@@ -238,61 +242,77 @@ inline uint64_t sg_clock(uint64_t polls) {
   return polls << 10;
 #endif
 }
-// 16 B L1-uncached load (the peers write this card's memory; L1 may be stale)
-inline sycl::vec<uint64_t, 2> uc_load128(const uint64_t* p) {
-  syclex::annotated_ptr<
-      const sycl::vec<uint64_t, 2>,
-      decltype(syclex::properties{intelex::read_hint<intelex::cache_control<
-          intelex::cache_mode::uncached,
-          syclex::cache_level::L1>>})>
-      a(reinterpret_cast<const sycl::vec<uint64_t, 2>*>(p));
-  return *a;
+// Remote 16-byte WB store + LSC system fences & signals (DeepSymm pattern, SIMD16)
+#if defined(__SYCL_DEVICE_ONLY__) && defined(__SPIR__)
+using ArVec4 = uint32_t __attribute__((ext_vector_type(4)));
+enum ArStoreCacheControl { kArL1WBL3WB = 7 };
+SYCL_EXTERNAL extern "C" void __builtin_IB_lsc_store_global_uint4(
+    __attribute__((opencl_global)) ArVec4* base,
+    int offset,
+    ArVec4 value,
+    ArStoreCacheControl cache_control);
+#endif
+
+inline void ar_store_remote128(uint64_t* dst, sycl::vec<uint64_t, 2> val) {
+#if defined(__SYCL_DEVICE_ONLY__) && defined(__SPIR__)
+  const ArVec4 packed = sycl::bit_cast<ArVec4>(val);
+  __builtin_IB_lsc_store_global_uint4(
+      (__attribute__((opencl_global)) ArVec4*)(dst), 0, packed, kArL1WBL3WB);
+#else
+  *reinterpret_cast<sycl::vec<uint64_t, 2>*>(dst) = val;
+#endif
 }
-template <int R>
-inline size_t mb_off(int ar, int src, int m, int col_word) {
-  return mb_base(log2r<R>()) +
-         ((size_t)(ar * TPMAX + src) * R + m) * MB_ROW_WORDS + col_word;
+
+inline void ar_flush_sys_rel() {
+#if defined(__SYCL_DEVICE_ONLY__)
+  asm volatile("lsc_fence.ugm.clean.gpu" ::: "memory");
+#else
+  sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::system);
+#endif
 }
-// All-reduce of this WG's R x 128 BF16 values (SLM buf, row stride 128):
-// every rank sends its values to every peer, each rank adds the four
-// partials in rank order (fp32) and rounds to BF16 (all ranks equal bits).
-// Wire format: four raw BF16 a 64-bit word, 16 B (8 columns) a store, no tag
-// (16 chunks a row of 128 columns). The mailbox holds 0xFFFF (a NaN pattern)
-// where nothing has arrived: the sender sends a 0xFFFF value as 0xFFC0 (also
-// NaN), the reader waits until no element of its chunk is 0xFFFF (checked per
-// element, so a torn write never reads as complete) and writes 0xFFFF back.
-// A peer writes the same slot again only after it has this rank's data of the
-// next all-reduce, sent after the reset and a system release fence. Region
-// creation fills the mailboxes with 0xFF. All sends first (plain 16-B
-// stores, a sub-group 256 B contiguous) and one system-scope release fence;
-// then the waits. Padding rows (seq_len 0, the same on every rank) are
-// skipped. Tried before: a 16-bit tag in every 32-bit half (50% more bytes),
-// or in every 64-bit word (25%, 18 us at TP4 R 10); word-by-word
-// send-and-wait with 8-B atomic stores (70 us), data + fence + flag (38),
-// reduce-scatter + all-gather (23, and again +4 us a layer later: each
-// phase costs a PCIe latency), atomic stores (37), 64-B stores a lane (28).
-constexpr int AR_WPR = 32;  // words a row (4 BF16 each)
-constexpr uint64_t AR_EMPTY = ~0ull;
-inline bool ar_ready(uint64_t w) {
-  return ((w & 0xffffu) != 0xffffu) && (((w >> 16) & 0xffffu) != 0xffffu) &&
-         (((w >> 32) & 0xffffu) != 0xffffu) && ((w >> 48) != 0xffffu);
-}
-inline uint64_t ar_word(const uint16_t* b) {
-  uint64_t w = 0;
-#pragma unroll
-  for (int i = 0; i < 4; ++i) {
-    const uint16_t v = b[i] == 0xffffu ? (uint16_t)0xffc0u : b[i];
-    w |= (uint64_t)v << (16 * i);
+
+inline void ar_invalidate_once(Item it) {
+  if (it.get_local_linear_id() == 0) {
+#if defined(__SYCL_DEVICE_ONLY__)
+    asm volatile("lsc_fence.ugm.invalidate.sysacq" ::: "memory");
+#else
+    sycl::atomic_fence(sycl::memory_order::acquire, sycl::memory_scope::system);
+#endif
   }
-  return w;
+  mono_attn::slm_barrier(it);
 }
-// slow path: poll until every element arrived, or give up when the device
-// already failed (health FAILED is sticky) or after WAIT_CYCLES
-inline bool ar_wait_slow(const uint64_t* mine, uint64_t& w, const uint32_t* cnt) {
+
+inline void ar_send_sig(uint32_t* addr, uint32_t tag) {
+#if defined(__SYCL_DEVICE_ONLY__)
+  asm volatile("lsc_store.ugm.uc.uc (M1, 16) flat[%0]:a64 %1:d32"
+               :
+               : "rw"(addr), "rw"(tag)
+               : "memory");
+#else
+  *addr = tag;
+#endif
+}
+
+inline bool ar_wait_sig(uint32_t* addr, uint32_t tag, const uint32_t* cnt) {
+  uint32_t cur = 0;
+#if defined(__SYCL_DEVICE_ONLY__)
+  asm volatile("lsc_load.ugm.uc.uc (M1, 16) %0:d32 flat[%1]:a64"
+               : "=rw"(cur)
+               : "rw"(addr));
+#else
+  cur = *addr;
+#endif
+  if (cur == tag) return true;
   const uint64_t t0 = sg_clock(0);
   for (uint32_t n = 1;; ++n) {
-    w = mb_ref(*const_cast<uint64_t*>(mine)).load();
-    if (ar_ready(w)) return true;
+#if defined(__SYCL_DEVICE_ONLY__)
+    asm volatile("lsc_load.ugm.uc.uc (M1, 16) %0:d32 flat[%1]:a64"
+                 : "=rw"(cur)
+                 : "rw"(addr));
+#else
+    cur = *addr;
+#endif
+    if (cur == tag) return true;
     if ((n & 255u) == 0) {
       int* h = reinterpret_cast<int*>(
           *reinterpret_cast<const volatile uint64_t*>(cnt + HEALTH_PTR));
@@ -306,31 +326,45 @@ inline bool ar_wait_slow(const uint64_t* mine, uint64_t& w, const uint32_t* cnt)
     }
   }
 }
-// the reader puts "not arrived" back into its own mailbox chunk (16 B), an
-// uncached store (no dirty mailbox line left in this card's caches; a plain
-// store or system-scope atomics measured the same)
-inline void ar_reset(uint64_t* mine) {
-  using u64v2 = sycl::vec<uint64_t, 2>;
-  syclex::annotated_ptr<
-      u64v2,
-      decltype(syclex::properties{intelex::write_hint<intelex::cache_control<
-          intelex::cache_mode::uncached, syclex::cache_level::L1,
-          syclex::cache_level::L2, syclex::cache_level::L3>>})>
-      a(reinterpret_cast<u64v2*>(mine));
-  *a = u64v2(AR_EMPTY, AR_EMPTY);
-}
+
 template <int R>
-inline void allreduce(
+inline size_t mb_off(int slot, int ar, int src, int m, int col_word) {
+  return (size_t)slot * MBOX_SLOT_WORDS + mb_base(log2r<R>()) +
+         ((size_t)(ar * TPMAX + src) * R + m) * MB_ROW_WORDS + col_word;
+}
+
+inline uint64_t* peer_ptr(const Scratch& S, int idx) {
+  return idx == 0 ? S.peer[0] : (idx == 1 ? S.peer[1] : (idx == 2 ? S.peer[2] : S.peer[3]));
+}
+
+inline uint32_t* sig_ptr(uint64_t* base, int ar, int phase, int slot, int src, int wg) {
+  uint32_t* sp = reinterpret_cast<uint32_t*>(base + SIG_BASE_WORDS);
+  const size_t idx = ((((size_t)ar * 2 + phase) * 2 + slot) * TPMAX + src) * NWG + wg;
+  return sp + idx * SIG_STRIDE_U32;
+}
+
+constexpr int AR_WPR = 32;  // uint64 words a row (4 BF16 each)
+
+// One-shot A/B signal-barrier all-reduce with optional work callback overlapped
+// between signal send and signal wait (e.g., router_w preload in s4_oproj).
+template <int R, class OverlapFn>
+inline void allreduce_1shot(
     Item it,
     const Ptrs& P,
     const Scratch& S,
     uint16_t* buf,
     int ar,
-    bool fault) {  // tests (fault_inject): send nothing
-  if (P.tp == 1) return;
+    uint32_t call,
+    bool fault,
+    OverlapFn&& overlap_fn) {
+  if (P.tp == 1) {
+    overlap_fn();
+    return;
+  }
   const int wg = it.get_group_linear_id();
   const int lid = it.get_local_linear_id();
-  constexpr int QC = AR_WPR / 2;  // chunks of 2 words (8 columns) a row: 16
+  const int slot = (int)(call & 1u);
+  constexpr int QC = AR_WPR / 2;  // 16 chunks of 16B (8 BF16) per row
   constexpr int CH = R * QC, NJ = (CH + WGS - 1) / WGS;
   static_assert(QC * 8 == COLS_PER_WG);
   using u64v2 = sycl::vec<uint64_t, 2>;
@@ -340,57 +374,200 @@ inline void allreduce(
     const int c = lid + j * WGS, m = c / QC, q = c % QC;
     on[j] = c < CH && P.seq_lens[c < CH ? m : 0] > 0;
     if (!on[j]) continue;
-    const uint16_t* b = buf + m * COLS_PER_WG + q * 8;
-    const u64v2 w(ar_word(b), ar_word(b + 4));
+    const u64v2 w = *reinterpret_cast<const u64v2*>(buf + m * COLS_PER_WG + q * 8);
     const int cw = wg * AR_WPR + 2 * q;
-    for (int p = 0; p < P.tp; ++p)
-      if (p != P.rank && !fault)
-        *reinterpret_cast<u64v2*>(S.peer[p] + mb_off<R>(ar, P.rank, m, cw)) = w;
+#pragma unroll
+    for (int step = 1; step < TPMAX; ++step) {
+      if (step >= P.tp) break;
+      const int p = (P.rank + step) % P.tp;
+      if (!fault)
+        ar_store_remote128(peer_ptr(S, p) + mb_off<R>(slot, ar, P.rank, m, cw), w);
+    }
   }
-  sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::system);
+  ar_flush_sys_rel();
+  mono_attn::slm_barrier(it);
+  if (lid < P.tp && lid != P.rank && !fault)
+    ar_send_sig(sig_ptr(peer_ptr(S, lid), ar, 0, slot, P.rank, wg), call);
+  overlap_fn();
+  if (lid < P.tp && lid != P.rank)
+    ar_wait_sig(sig_ptr(S.mbox, ar, 0, slot, lid, wg), call, S.cnt);
+  mono_attn::slm_barrier(it);
+  ar_invalidate_once(it);
 #pragma unroll
   for (int j = 0; j < NJ; ++j) {
     if (!on[j]) continue;
     const int c = lid + j * WGS, m = c / QC, q = c % QC;
     uint16_t* b = buf + m * COLS_PER_WG + q * 8;
     const int cw = wg * AR_WPR + 2 * q;
-    // the peers' chunks: one 16-B L1-uncached load each, all issued
-    // together; spin (atomic loads) only on a word not complete yet
     u64v2 pw[TPMAX];
 #pragma unroll
     for (int p = 0; p < TPMAX; ++p)
       if (p < P.tp && p != P.rank)
-        pw[p] = uc_load128(S.mbox + mb_off<R>(ar, p, m, cw));
-    float sum[8];
-#pragma unroll
-    for (int i = 0; i < 8; ++i)
-      sum[i] = 0.f;
+        pw[p] = *reinterpret_cast<const u64v2*>(
+            S.mbox + mb_off<R>(slot, ar, p, m, cw));
+    float sum[8] = {};
 #pragma unroll
     for (int p = 0; p < TPMAX; ++p) {
       if (p >= P.tp) break;
-      uint32_t v[8];
+      if (p == P.rank) {
+        const sycl::vec<uint16_t, 8> bv =
+            *reinterpret_cast<const sycl::vec<uint16_t, 8>*>(b);
 #pragma unroll
-      for (int i = 0; i < 8; ++i)
-        v[i] = b[i];
-      if (p != P.rank) {
-        uint64_t* mine = S.mbox + mb_off<R>(ar, p, m, cw);
+        for (int i = 0; i < 8; ++i) sum[i] += bfu(bv[i]);
+      } else {
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
-          uint64_t w = pw[p][h];
-          if (!ar_ready(w)) ar_wait_slow(mine + h, w, S.cnt);
+          const uint64_t w = pw[p][h];
 #pragma unroll
           for (int i = 0; i < 4; ++i)
-            v[h * 4 + i] = (uint32_t)(w >> (16 * i)) & 0xffffu;
+            sum[h * 4 + i] += bfu((uint16_t)((w >> (16 * i)) & 0xffffu));
         }
-        ar_reset(mine);
       }
-#pragma unroll
-      for (int i = 0; i < 8; ++i)
-        sum[i] += bfu((uint16_t)v[i]);
     }
+    sycl::vec<uint16_t, 8> out;
 #pragma unroll
-    for (int i = 0; i < 8; ++i)
-      b[i] = tobf(sum[i]);
+    for (int i = 0; i < 8; ++i) out[i] = tobf(sum[i]);
+    *reinterpret_cast<sycl::vec<uint16_t, 8>*>(b) = out;
+  }
+}
+
+// Two-shot (Reduce-Scatter + All-Gather) A/B signal-barrier all-reduce for R >= 4, TP=4.
+// Splits R rows into 4 segments of R/4 rows (each segment = (R/4)*256 B contiguous per WG).
+// Bit-identical to 1-shot (rank-ordered fp32 sum -> BF16), half the PCIe volume.
+template <int R, class OverlapFn>
+inline void allreduce_2shot(
+    Item it,
+    const Ptrs& P,
+    const Scratch& S,
+    uint16_t* buf,
+    int ar,
+    uint32_t call,
+    bool fault,
+    OverlapFn&& overlap_fn) {
+  if (P.tp == 1) {
+    overlap_fn();
+    return;
+  }
+  if (P.tp != TPMAX) {
+    allreduce_1shot<R>(it, P, S, buf, ar, call, fault, overlap_fn);
+    return;
+  }
+  static_assert(R >= 4 && R % TPMAX == 0);
+  const int wg = it.get_group_linear_id();
+  const int lid = it.get_local_linear_id();
+  const int slot = (int)(call & 1u);
+  constexpr int ROWS_PER_SEG = R / TPMAX;
+  constexpr int QC = AR_WPR / 2;            // 16 chunks of 16B per row
+  constexpr int SEG_CH = ROWS_PER_SEG * QC; // 16 (R4), 32 (R8), 64 (R16)
+  constexpr int PUSH_CH = (TPMAX - 1) * SEG_CH;  // 48, 96, 192 (<= 256!)
+  using u64v2 = sycl::vec<uint64_t, 2>;
+
+  // Phase 1: Reduce-Scatter — all PUSH_CH threads send in parallel (rotated peer order)
+  if (lid < PUSH_CH) {
+    const int step = 1 + lid / SEG_CH;
+    const int dest = (P.rank + step) % TPMAX;
+    const int k = lid % SEG_CH;
+    const int m = dest * ROWS_PER_SEG + k / QC;
+    const int q = k % QC;
+    if (P.seq_lens[m] > 0 && !fault) {
+      const u64v2 w = *reinterpret_cast<const u64v2*>(buf + m * COLS_PER_WG + q * 8);
+      const int cw = wg * AR_WPR + 2 * q;
+      ar_store_remote128(peer_ptr(S, dest) + mb_off<R>(slot, ar, P.rank, m, cw), w);
+    }
+  }
+  ar_flush_sys_rel();
+  mono_attn::slm_barrier(it);
+  if (lid < TPMAX && lid != P.rank && !fault)
+    ar_send_sig(sig_ptr(peer_ptr(S, lid), ar, 0, slot, P.rank, wg), call);
+  if (lid < TPMAX && lid != P.rank)
+    ar_wait_sig(sig_ptr(S.mbox, ar, 0, slot, lid, wg), call, S.cnt);
+  mono_attn::slm_barrier(it);
+  ar_invalidate_once(it);
+
+  // Phase 2: Reduce owned segment in rank order and push to all 3 peers
+  if (lid < SEG_CH) {
+    const int m = P.rank * ROWS_PER_SEG + lid / QC;
+    const int q = lid % QC;
+    if (P.seq_lens[m] > 0) {
+      uint16_t* b = buf + m * COLS_PER_WG + q * 8;
+      const int cw = wg * AR_WPR + 2 * q;
+      u64v2 pw[TPMAX];
+#pragma unroll
+      for (int p = 0; p < TPMAX; ++p)
+        if (p != P.rank)
+          pw[p] = *reinterpret_cast<const u64v2*>(
+              S.mbox + mb_off<R>(slot, ar, p, m, cw));
+      float sum[8] = {};
+#pragma unroll
+      for (int p = 0; p < TPMAX; ++p) {
+        if (p == P.rank) {
+          const sycl::vec<uint16_t, 8> bv =
+              *reinterpret_cast<const sycl::vec<uint16_t, 8>*>(b);
+#pragma unroll
+          for (int i = 0; i < 8; ++i) sum[i] += bfu(bv[i]);
+        } else {
+#pragma unroll
+          for (int h = 0; h < 2; ++h) {
+            const uint64_t w = pw[p][h];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+              sum[h * 4 + i] += bfu((uint16_t)((w >> (16 * i)) & 0xffffu));
+          }
+        }
+      }
+      sycl::vec<uint16_t, 8> out;
+#pragma unroll
+      for (int i = 0; i < 8; ++i) out[i] = tobf(sum[i]);
+      *reinterpret_cast<sycl::vec<uint16_t, 8>*>(b) = out;
+      const u64v2 out_v = sycl::bit_cast<u64v2>(out);
+#pragma unroll
+      for (int step = 1; step < TPMAX; ++step) {
+        const int dest = (P.rank + step) % TPMAX;
+        if (!fault)
+          ar_store_remote128(peer_ptr(S, dest) + mb_off<R>(slot, ar, P.rank, m, cw), out_v);
+      }
+    }
+  }
+  ar_flush_sys_rel();
+  mono_attn::slm_barrier(it);
+  if (lid < TPMAX && lid != P.rank && !fault)
+    ar_send_sig(sig_ptr(peer_ptr(S, lid), ar, 1, slot, P.rank, wg), call);
+  overlap_fn();
+  if (lid < TPMAX && lid != P.rank)
+    ar_wait_sig(sig_ptr(S.mbox, ar, 1, slot, lid, wg), call, S.cnt);
+  mono_attn::slm_barrier(it);
+  ar_invalidate_once(it);
+
+  // Phase 3: Gather peers' reduced segments into buf
+  if (lid < PUSH_CH) {
+    const int step = 1 + lid / SEG_CH;
+    const int owner = (P.rank + step) % TPMAX;
+    const int k = lid % SEG_CH;
+    const int m = owner * ROWS_PER_SEG + k / QC;
+    const int q = k % QC;
+    if (P.seq_lens[m] > 0) {
+      const int cw = wg * AR_WPR + 2 * q;
+      const u64v2 w = *reinterpret_cast<const u64v2*>(
+          S.mbox + mb_off<R>(slot, ar, owner, m, cw));
+      *reinterpret_cast<u64v2*>(buf + m * COLS_PER_WG + q * 8) = w;
+    }
+  }
+}
+
+template <int R, class OverlapFn>
+inline void allreduce(
+    Item it,
+    const Ptrs& P,
+    const Scratch& S,
+    uint16_t* buf,
+    int ar,
+    uint32_t call,
+    bool fault,
+    OverlapFn&& overlap_fn) {
+  if constexpr (R >= 16) {
+    allreduce_2shot<R>(it, P, S, buf, ar, call, fault, overlap_fn);
+  } else {
+    allreduce_1shot<R>(it, P, S, buf, ar, call, fault, overlap_fn);
   }
 }
 
@@ -425,47 +602,111 @@ inline gg::GreedyKernelArguments mx_args(
   return g;
 }
 // o_proj (one tile a WG, K 2048) and w13 tiles; w2 tiles
-inline void narrow_tile(
+struct IdentityNMap {
+  int operator()(int n) const { return n; }
+};
+inline void oproj_tile_to_slm(
     const gg::GreedyKernelArguments& a,
     gg::greedy::PlanRecord rec,
     int n_tile,
-    float* group_sums) {
+    float* group_sums,
+    uint16_t* oloc) {
+  auto epi = [&](auto& tCrD, auto&, auto const&, auto const&, int local_id, int kgroup) {
+    if (kgroup > 0) return;
+    constexpr int kAcc = decltype(cute::size(tCrD.layout()))::value;
+    CUTE_UNROLL
+    for (int i = 0; i < kAcc; ++i)
+      if (i < rec.rows) oloc[i * NARROW_N + local_id] = tobf(tCrD(i));
+  };
   if (rec.rows <= 8)
-    gg::mxfp4_decode::run_tile<TN8, NARROW_PF, KGROUPS>(a, rec, n_tile,
-                                                        group_sums);
+    gg::mxfp4_decode::run_tile_nmap_epilogue<TN8, NARROW_PF, KGROUPS>(
+        a, rec, n_tile, group_sums, IdentityNMap{}, epi);
   else
-    gg::mxfp4_decode::run_tile<TN16, NARROW_PF, KGROUPS>(a, rec, n_tile,
-                                                         group_sums);
+    gg::mxfp4_decode::run_tile_nmap_epilogue<TN16, NARROW_PF, KGROUPS>(
+        a, rec, n_tile, group_sums, IdentityNMap{}, epi);
 }
-// w13 tile n (128 columns, tile-logical: gate 64 | up 64 of activations
-// 64 n .. +64) on the stock w13 layout [gate 384 | up 384]: a sub-group's 16
-// columns at tile column c read B (and B-scale) columns
-// (c / 64) * INTER + 64 n + c % 64
-struct GateUpNMap {
+template <int TileN>
+struct GateUpNMapT {
   int operator()(int n) const {
-    const int t = n / NARROW_N, c = n % NARROW_N;
-    return (c / (NARROW_N / 2)) * INTER + t * (NARROW_N / 2) +
-           c % (NARROW_N / 2);
+    constexpr int HN = TileN / 2;
+    const int t = n / TileN, c = n % TileN;
+    return (c / HN) * INTER + t * HN + (c % HN);
   }
 };
-inline void w13_tile(
+inline void w13_tile_128(
     const gg::GreedyKernelArguments& a,
     gg::greedy::PlanRecord rec,
     int n_tile,
     float* group_sums) {
   if (rec.rows <= 8)
     gg::mxfp4_decode::run_tile_nmap<TN8, NARROW_PF, KGROUPS>(
-        a, rec, n_tile, group_sums, GateUpNMap{});
+        a, rec, n_tile, group_sums, GateUpNMapT<NARROW_N>{});
   else
     gg::mxfp4_decode::run_tile_nmap<TN16, NARROW_PF, KGROUPS>(
-        a, rec, n_tile, group_sums, GateUpNMap{});
+        a, rec, n_tile, group_sums, GateUpNMapT<NARROW_N>{});
 }
+inline void w13_tile_256_fused(
+    Item it,
+    const gg::GreedyKernelArguments& a,
+    gg::greedy::PlanRecord rec,
+    int n_tile,
+    uint16_t* s_gu,
+    uint8_t* a_q,
+    uint8_t* a_s) {
+  auto sg = it.get_sub_group();
+  const int s = sg.get_group_linear_id(), lane = sg.get_local_linear_id();
+  constexpr int HN = W13_256_N / 2;  // 128
+  constexpr int GT = HN / 32;        // 4 groups of 32 per row
+  constexpr int G = INTER / 32;      // 12
+  const int rows = rec.rows;
+  const int pitch = padded_rows(rows);
+  auto epi = [&](auto& tCrD, auto&, auto const&, auto const&, int local_id, int) {
+    constexpr int kAcc = decltype(cute::size(tCrD.layout()))::value;
+    CUTE_UNROLL
+    for (int i = 0; i < kAcc; ++i)
+      if (i < rows) s_gu[i * W13_256_N + local_id] = tobf(tCrD(i));
+    mono_attn::slm_barrier(it);
+    const int ntasks = rows * GT;
+    for (int k = s; k < ntasks; k += NSG) {
+      const int r = k / GT, h = k % GT;
+      const int o = rec.row_offset + r, u = n_tile * GT + h;
+      const int c = h * 32 + lane * 2;
+      const uint16_t* gr = s_gu + r * W13_256_N;
+      const uint32_t gv = *reinterpret_cast<const uint32_t*>(gr + c);
+      const uint32_t uv = *reinterpret_cast<const uint32_t*>(gr + HN + c);
+      float act[2], amax = 0.f;
+#pragma unroll
+      for (int q = 0; q < 2; ++q) {
+        const float g = bfu((uint16_t)(gv >> (16 * q)));
+        const float up = bfu((uint16_t)(uv >> (16 * q)));
+        const float sl = rbf(g / (1.f + sycl::exp(-g)));
+        act[q] = rbf(sl * up);
+        amax = sycl::fmax(amax, sycl::fabs(act[q]));
+      }
+      amax = sycl::reduce_over_group(sg, amax, sycl::maximum<float>());
+      float inv;
+      const float ys = mx_scale(amax, inv);
+      a_q[(size_t)o * (INTER / 2) + u * 16 + lane] =
+          (uint8_t)(fp4_code(act[0], inv) | (fp4_code(act[1], inv) << 4));
+      if (lane == 0)
+        a_s[(size_t)rec.scale_offset * G + u * pitch + r] =
+            (uint8_t)e8m0_of(ys);
+    }
+  };
+  if (rows <= 8)
+    gg::mxfp4_decode::run_tile_nmap_epilogue<TN256_8, NARROW_PF, 1>(
+        a, rec, n_tile, nullptr, GateUpNMapT<W13_256_N>{}, epi);
+  else
+    gg::mxfp4_decode::run_tile_nmap_epilogue<TN256_16, NARROW_PF, 1>(
+        a, rec, n_tile, nullptr, GateUpNMapT<W13_256_N>{}, epi);
+}
+template <int PF>
 inline void wide_tile(
     const gg::GreedyKernelArguments& a, gg::greedy::PlanRecord rec, int n_tile) {
   if (rec.rows <= 8)
-    gg::mxfp4_decode::run_tile<TW8, WIDE_PF, 1>(a, rec, n_tile, nullptr);
+    gg::mxfp4_decode::run_tile<TW8, PF, 1>(a, rec, n_tile, nullptr);
   else
-    gg::mxfp4_decode::run_tile<TW16, WIDE_PF, 1>(a, rec, n_tile, nullptr);
+    gg::mxfp4_decode::run_tile<TW16, PF, 1>(a, rec, n_tile, nullptr);
 }
 
 // ----------------------------------------------------------------------------
@@ -706,7 +947,7 @@ inline void s1_qkv(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm,
 #pragma unroll
     for (int r = 0; r < 8; ++r)
       part[(s * MT + t) * 128 + r * 16 + lane] = C[t][r];
-  sycl::group_barrier(it.get_group());
+  mono_attn::slm_barrier(it);
   for (int idx = lid; idx < QKV_PER_WG * R; idx += WGS) {
     const int rl = idx / R, m = idx % R, t = rl / 8, r = rl % 8;
     float v = 0.f;
@@ -751,9 +992,10 @@ inline bool s4_oproj(
     const Ptrs& P,
     const Scratch& S,
     uint8_t* slm,
+    uint32_t call,
     bool fault) {
   const int stop = (P.debug >> 8) & 15;
-  const int wg = it.get_group_linear_id(), lid = it.get_local_linear_id();
+  const int wg = it.get_group_linear_id();
   auto sg = it.get_sub_group();
   const int s = sg.get_group_linear_id(), lane = sg.get_local_linear_id();
   float* gs = reinterpret_cast<float*>(slm + A4_GS);
@@ -763,20 +1005,19 @@ inline bool s4_oproj(
   {
     const auto a = mx_args(
         S.ao_q, S.ao_s, P.o_wp, P.o_s, S.o_out, HID, ATT, R);
-    narrow_tile(a, gg::greedy::PlanRecord{0, 0, 0, R}, wg, gs);
+    oproj_tile_to_slm(a, gg::greedy::PlanRecord{0, 0, 0, R}, wg, gs, oloc);
   }
-  sycl::atomic_fence(sycl::memory_order::acq_rel, sycl::memory_scope::work_group);
-  sycl::group_barrier(it.get_group());
+  mono_attn::slm_barrier(it);
   if (stop == 9) return true;
-  // the residual's and the router's own inputs (not the all-reduce's) into
-  // registers first: their HBM latency hides behind the all-reduce's
   using u16v8 = sycl::vec<uint16_t, 8>;
   using u16v16 = sycl::vec<uint16_t, 16>;
   const int c0 = lane * 8;
   const size_t n0 = (size_t)(s < R ? s : 0) * HID + wg * COLS_PER_WG + c0;
   u16v8 hv, rv, wv;
   u16v16 wa[4];  // router A: lane l, expert rows 2j + l/8, columns (l%8)*16
-  {
+  // Issue HBM loads AFTER AR1's PCIe sends and BEFORE AR1's peer wait so
+  // PCIe sends start immediately and 1 MB router_w latency hides behind AR1.
+  auto preload_router = [&]() {
     hv = *reinterpret_cast<const u16v8*>(P.hs_in + n0);
     rv = *reinterpret_cast<const u16v8*>(P.res_in + n0);
     wv = *reinterpret_cast<const u16v8*>(P.post_norm_w + wg * COLS_PER_WG + c0);
@@ -785,14 +1026,9 @@ inline bool s4_oproj(
       wa[j] = *reinterpret_cast<const u16v16*>(
           P.router_w + (size_t)(s * 8 + 2 * j + lane / 8) * HID +
           wg * COLS_PER_WG + (lane % 8) * 16);
-  }
-  for (int idx = lid; idx < COLS_PER_WG * R; idx += WGS) {
-    const int m = idx / COLS_PER_WG, c = idx % COLS_PER_WG;
-    oloc[idx] = S.o_out[(size_t)m * HID + wg * COLS_PER_WG + c];
-  }
-  sycl::group_barrier(it.get_group());
-  allreduce<R>(it, P, S, oloc, 0, fault);
-  sycl::group_barrier(it.get_group());
+  };
+  allreduce<R>(it, P, S, oloc, 0, call, fault, preload_router);
+  mono_attn::slm_barrier(it);
   if (stop == 10) return true;
   // residual, res_out, the row's sum of squares, post-norm x (no rs) for the
   // router: sub-group s = row s, lane = 8 columns (16 B accesses; scalar
@@ -820,7 +1056,7 @@ inline bool s4_oproj(
     q = sycl::reduce_over_group(sg, q, sycl::plus<float>());
     if (lane == 0) S.part_ss[wg * MAXR + s] = q;
   }
-  sycl::group_barrier(it.get_group());
+  mono_attn::slm_barrier(it);
   if (stop == 11) return true;
   // router partials, tf32 DPAS (y split in two): D [8 experts][16 rows] =
   // sum over this WG's
@@ -868,7 +1104,7 @@ inline bool s4_oproj(
     if (lane < R)
 #pragma unroll
       for (int r = 0; r < 8; ++r)
-        S.part_rt[((size_t)wg * MAXR + lane) * NE + s * 8 + r] = d[r];
+        S.part_rt[((size_t)lane * NWG + wg) * NE + s * 8 + r] = d[r];
   }
   if (stop == 12) {  // stage timing: the router partials must be visible
     sycl::group_barrier(it.get_group());
@@ -899,25 +1135,32 @@ inline void s5a_route(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm) {
     return;
   }
   float* lgt = reinterpret_cast<float*>(slm + A5_LGT);       // [NE]
-  float* half = reinterpret_cast<float*>(slm + A9_O2);       // [2][NE]
-  // 64 threads: 4 experts (16 B) x one half of 16 partials, same order
-  if (lid < 2 * NE / 4) {
-    const int e4 = lid % (NE / 4), h = lid / (NE / 4);
+  float* chunks = reinterpret_cast<float*>(slm + A4_GS);     // [8][NE] = 4 KB
+  float* rs_slm = chunks + 8 * NE;
+  // All 256 threads: 8 chunks of 4 WGs x 32 float4 expert groups (contiguous [m][w][e])
+  {
+    const int e4 = lid % (NE / 4), ch = lid / (NE / 4);
+    const float* base = S.part_rt + ((size_t)m * NWG + ch * 4) * NE + e4 * 4;
     sycl::float4 a(0.f);
 #pragma unroll
-    for (int w = 0; w < NWG / 2; ++w)
-      a += *reinterpret_cast<const sycl::float4*>(
-          S.part_rt + ((size_t)(h * (NWG / 2) + w) * MAXR + m) * NE + e4 * 4);
-    *reinterpret_cast<sycl::float4*>(half + h * NE + e4 * 4) = a;
+    for (int w = 0; w < 4; ++w)
+      a += *reinterpret_cast<const sycl::float4*>(base + w * NE);
+    *reinterpret_cast<sycl::float4*>(chunks + ch * NE + e4 * 4) = a;
   }
-  float ss = 0.f;
+  if (s == 0) {
+    float ss = S.part_ss[lane * MAXR + m] + S.part_ss[(lane + 16) * MAXR + m];
+    ss = sycl::reduce_over_group(sg, ss, sycl::plus<float>());
+    if (lane == 0) rs_slm[0] = sycl::rsqrt(ss / (float)HID + EPS);
+  }
+  mono_attn::slm_barrier(it);
+  const float rs = rs_slm[0];
+  if (lid < NE) {
+    float sum = 0.f;
 #pragma unroll
-  for (int w = 0; w < NWG; ++w)
-    ss += S.part_ss[w * MAXR + m];
-  const float rs = sycl::rsqrt(ss / (float)HID + EPS);
-  sycl::group_barrier(it.get_group());
-  if (lid < NE) lgt[lid] = rbf((half[lid] + half[NE + lid]) * rs);
-  sycl::group_barrier(it.get_group());
+    for (int ch = 0; ch < 8; ++ch) sum += chunks[ch * NE + lid];
+    lgt[lid] = rbf(sum * rs);
+  }
+  mono_attn::slm_barrier(it);
   // top-8 by rank: expert e is selected with rank k = #{f: lgt[f] > lgt[e]
   // or (== and f < e)} < 8 (the serial arg-max order, ties: lower id first)
   int* seli = reinterpret_cast<int*>(slm + A9_O2) + 2 * NE;      // [TOPK]
@@ -939,7 +1182,7 @@ inline void s5a_route(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm) {
       selv[k] = v;
     }
   }
-  sycl::group_barrier(it.get_group());
+  mono_attn::slm_barrier(it);
   if (s == 0) {
     float e[TOPK], sum = 0.f;
 #pragma unroll
@@ -977,25 +1220,32 @@ inline void s5a_route_slm(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm
     return;
   }
   float* lgt = reinterpret_cast<float*>(slm + A5_LGT);       // [NE]
-  float* half = reinterpret_cast<float*>(slm + A9_O2);       // [2][NE]
-  // 64 threads: 4 experts (16 B) x one half of 16 partials, same order
-  if (lid < 2 * NE / 4) {
-    const int e4 = lid % (NE / 4), h = lid / (NE / 4);
+  float* chunks = reinterpret_cast<float*>(slm + A4_GS);     // [8][NE] = 4 KB
+  float* rs_slm = chunks + 8 * NE;
+  // All 256 threads: 8 chunks of 4 WGs x 32 float4 expert groups (contiguous [m][w][e])
+  {
+    const int e4 = lid % (NE / 4), ch = lid / (NE / 4);
+    const float* base = S.part_rt + ((size_t)m * NWG + ch * 4) * NE + e4 * 4;
     sycl::float4 a(0.f);
 #pragma unroll
-    for (int w = 0; w < NWG / 2; ++w)
-      a += *reinterpret_cast<const sycl::float4*>(
-          S.part_rt + ((size_t)(h * (NWG / 2) + w) * MAXR + m) * NE + e4 * 4);
-    *reinterpret_cast<sycl::float4*>(half + h * NE + e4 * 4) = a;
+    for (int w = 0; w < 4; ++w)
+      a += *reinterpret_cast<const sycl::float4*>(base + w * NE);
+    *reinterpret_cast<sycl::float4*>(chunks + ch * NE + e4 * 4) = a;
   }
-  float ss = 0.f;
+  if (s == 0) {
+    float ss = S.part_ss[lane * MAXR + m] + S.part_ss[(lane + 16) * MAXR + m];
+    ss = sycl::reduce_over_group(sg, ss, sycl::plus<float>());
+    if (lane == 0) rs_slm[0] = sycl::rsqrt(ss / (float)HID + EPS);
+  }
+  mono_attn::slm_barrier(it);
+  const float rs = rs_slm[0];
+  if (lid < NE) {
+    float sum = 0.f;
 #pragma unroll
-  for (int w = 0; w < NWG; ++w)
-    ss += S.part_ss[w * MAXR + m];
-  const float rs = sycl::rsqrt(ss / (float)HID + EPS);
-  sycl::group_barrier(it.get_group());
-  if (lid < NE) lgt[lid] = rbf((half[lid] + half[NE + lid]) * rs);
-  sycl::group_barrier(it.get_group());
+    for (int ch = 0; ch < 8; ++ch) sum += chunks[ch * NE + lid];
+    lgt[lid] = rbf(sum * rs);
+  }
+  mono_attn::slm_barrier(it);
   // top-8 by rank: expert e is selected with rank k = #{f: lgt[f] > lgt[e]
   // or (== and f < e)} < 8 (the serial arg-max order, ties: lower id first)
   int* seli = reinterpret_cast<int*>(slm + A9_O2) + 2 * NE;      // [TOPK]
@@ -1017,7 +1267,7 @@ inline void s5a_route_slm(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm
       selv[k] = v;
     }
   }
-  sycl::group_barrier(it.get_group());
+  mono_attn::slm_barrier(it);
   if (s == 0) {
     float e[TOPK], sum = 0.f;
 #pragma unroll
@@ -1063,7 +1313,7 @@ inline void s5b_table(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm) {
   int* scoff = reinterpret_cast<int*>(slm + H_SCOFF);
   int* rank = reinterpret_cast<int*>(slm + A9_O2);       // [R * TOPK] (S9 later)
   int* ej = reinterpret_cast<int*>(slm + A9_O2) + MAXPAIRS;  // [NE]
-  const float* r2s = reinterpret_cast<const float*>(slm + A4_R2);
+  const float* yr = reinterpret_cast<const float*>(slm + A4_YR);
   if constexpr (!FROM_SLM) {
     if (lid < R * TOPK) {
       re[lid] = S.rt_e[lid];
@@ -1071,7 +1321,7 @@ inline void s5b_table(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm) {
     }
     if (lid < R) rs2[lid] = S.rt_rs[lid];
   }
-  sycl::group_barrier(it.get_group());
+  mono_attn::slm_barrier(it);
   // 3) the rank of pair p inside its expert (earlier pairs of the expert) and
   // the expert counts (thread e < NE)
   {
@@ -1094,7 +1344,7 @@ inline void s5b_table(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm) {
     if (p < NP && ep >= 0) rank[p] = rk;
     if (lid < NE) cnte[lid] = cn;
   }
-  sycl::group_barrier(it.get_group());
+  mono_attn::slm_barrier(it);
   // 4) table (sub-group 0, lane l: experts l*8 .. +8): active experts in
   // ascending order, their row and scale-row offsets
   if (s == 0) {
@@ -1126,7 +1376,7 @@ inline void s5b_table(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm) {
       actn[0] = j;
     }
   }
-  sycl::group_barrier(it.get_group());
+  mono_attn::slm_barrier(it);
   // 5) pair p -> row o
   if (lid < R * TOPK) {
     const int e = re[lid];
@@ -1138,23 +1388,25 @@ inline void s5b_table(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm) {
       pairs[o] = lid;
     }
   }
-  sycl::group_barrier(it.get_group());
-  // 6) MXFP4 x2 of this WG's columns: four threads a (row, group of 32), 8
-  // columns a thread, into the row of every pair of the token
+  mono_attn::slm_barrier(it);
+  // 6) MXFP4 x2 of this WG's columns: reuse yr (= r2 * post_norm_w) from SLM
   {
     const int item = lid / 4, part = lid % 4;
     const int m = item / (COLS_PER_WG / 32), g = item % (COLS_PER_WG / 32);
     const bool on = m < R && re[(m < R ? m : 0) * TOPK] >= 0;
     const int col = wg * COLS_PER_WG + g * 32 + part * 8;
-    float w8[8], v[8], amax = 0.f;
-    ld_bf8(P.post_norm_w + col, w8);
+    float v[8], amax = 0.f;
     const float rsm = on ? rs2[m] : 0.f;
+    const sycl::float4 y0 = on ? *reinterpret_cast<const sycl::float4*>(
+        yr + m * COLS_PER_WG + g * 32 + part * 8) : sycl::float4(0.f);
+    const sycl::float4 y1 = on ? *reinterpret_cast<const sycl::float4*>(
+        yr + m * COLS_PER_WG + g * 32 + part * 8 + 4) : sycl::float4(0.f);
 #pragma unroll
-    for (int i = 0; i < 8; ++i) {
-      v[i] = on ? rbf(r2s[m * COLS_PER_WG + g * 32 + part * 8 + i] * rsm *
-                      w8[i])
-                : 0.f;
+    for (int i = 0; i < 4; ++i) {
+      v[i] = on ? rbf(y0[i] * rsm) : 0.f;
+      v[4 + i] = on ? rbf(y1[i] * rsm) : 0.f;
       amax = sycl::fmax(amax, sycl::fabs(v[i]));
+      amax = sycl::fmax(amax, sycl::fabs(v[4 + i]));
     }
     amax = sycl::fmax(amax, sycl::permute_group_by_xor(sg, amax, 1));
     amax = sycl::fmax(amax, sycl::permute_group_by_xor(sg, amax, 2));
@@ -1194,59 +1446,72 @@ inline void s6_w13_act(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm) {
   const int* acte = reinterpret_cast<const int*>(slm + H_ACTE);
   const int* acto = reinterpret_cast<const int*>(slm + H_ACTO);
   const int* scoff = reinterpret_cast<const int*>(slm + H_SCOFF);
-  float* gs = reinterpret_cast<float*>(slm + A4_GS);
-  constexpr int NT = W13N / NARROW_N;  // 6
-  constexpr int HN = NARROW_N / 2;     // 64 activation columns a tile
-  constexpr int G = INTER / 32;        // 12
-  static_assert(NT * HN == INTER && HN % 32 == 0);
   const auto a = mx_args(S.x_q, S.x_s, P.w13, P.w13_s, S.g13, W13N, HID,
                          R * TOPK);
+  if constexpr (R >= 8) {
+    // Wide 256-col tile (128 gate + 128 up, KGROUPS=1) with fused in-SLM SiLU+MXFP4
+    constexpr int NT = W13N / W13_256_N;  // 3
+    uint16_t* s_gu = reinterpret_cast<uint16_t*>(slm + A4_GS);
 #pragma unroll 1
-  for (int t = wg; t < actn * NT; t += NWG) {
-    const int j = t / NT;
-    w13_tile(
-        a,
-        gg::greedy::PlanRecord{
-            acte[j], acto[j], scoff[j], acto[j + 1] - acto[j]},
-        t % NT, gs);
-    sycl::group_barrier(it.get_group());
-  }
-  // the activations of all this WG's tiles at once (a per-tile epilogue was
-  // serial with the tiles: +3.5 us at 60 experts): tasks (tile, row, group)
-  // in tile order, task k on sub-group k % 16
-  constexpr int GT = HN / 32;  // 2 groups a tile
-  int base = 0;  // tasks of this WG's earlier tiles
-#pragma unroll 1
-  for (int t = wg; t < actn * NT; t += NWG) {
-    const int j = t / NT, nt = t % NT;
-    const int rows = acto[j + 1] - acto[j], n = rows * GT;
-#pragma unroll 1
-    for (int k = (s - base % NSG + NSG) % NSG; k < n; k += NSG) {
-      const int r = k / GT, h = k % GT;
-      const int o = acto[j] + r, u = nt * GT + h;  // act group
-      const int c = h * 32 + lane * 2;  // column inside the tile's half
-      const uint16_t* gr = S.g13 + (size_t)o * W13N + nt * NARROW_N;
-      const uint32_t gv = *reinterpret_cast<const uint32_t*>(gr + c);
-      const uint32_t uv = *reinterpret_cast<const uint32_t*>(gr + HN + c);
-      float act[2], amax = 0.f;
-#pragma unroll
-      for (int q = 0; q < 2; ++q) {
-        const float g = bfu((uint16_t)(gv >> (16 * q)));
-        const float up = bfu((uint16_t)(uv >> (16 * q)));
-        const float sl = rbf(g / (1.f + sycl::exp(-g)));
-        act[q] = rbf(sl * up);
-        amax = sycl::fmax(amax, sycl::fabs(act[q]));
-      }
-      amax = sycl::reduce_over_group(sg, amax, sycl::maximum<float>());
-      float inv;
-      const float ys = mx_scale(amax, inv);
-      S.a_q[(size_t)o * (INTER / 2) + u * 16 + lane] =
-          (uint8_t)(fp4_code(act[0], inv) | (fp4_code(act[1], inv) << 4));
-      if (lane == 0)
-        S.a_s[(size_t)scoff[j] * G + u * padded_rows(rows) + r] =
-            (uint8_t)e8m0_of(ys);
+    for (int t = wg; t < actn * NT; t += NWG) {
+      const int j = t / NT;
+      w13_tile_256_fused(
+          it, a,
+          gg::greedy::PlanRecord{
+              acte[j], acto[j], scoff[j], acto[j + 1] - acto[j]},
+          t % NT, s_gu, S.a_q, S.a_s);
+      mono_attn::slm_barrier(it);
     }
-    base += n;
+  } else {
+    float* gs = reinterpret_cast<float*>(slm + A4_GS);
+    constexpr int NT = W13N / NARROW_N;  // 6
+    constexpr int HN = NARROW_N / 2;     // 64
+    constexpr int G = INTER / 32;        // 12
+    static_assert(NT * HN == INTER && HN % 32 == 0);
+#pragma unroll 1
+    for (int t = wg; t < actn * NT; t += NWG) {
+      const int j = t / NT;
+      w13_tile_128(
+          a,
+          gg::greedy::PlanRecord{
+              acte[j], acto[j], scoff[j], acto[j + 1] - acto[j]},
+          t % NT, gs);
+      sycl::group_barrier(it.get_group());
+    }
+    constexpr int GT = HN / 32;
+    int base = 0;
+#pragma unroll 1
+    for (int t = wg; t < actn * NT; t += NWG) {
+      const int j = t / NT, nt = t % NT;
+      const int rows = acto[j + 1] - acto[j], n = rows * GT;
+#pragma unroll 1
+      for (int k = (s - base % NSG + NSG) % NSG; k < n; k += NSG) {
+        const int r = k / GT, h = k % GT;
+        const int o = acto[j] + r, u = nt * GT + h;
+        const int c = h * 32 + lane * 2;
+        const uint16_t* gr = S.g13 + (size_t)o * W13N + nt * NARROW_N;
+        const uint32_t gv = *reinterpret_cast<const uint32_t*>(gr + c);
+        const uint32_t uv = *reinterpret_cast<const uint32_t*>(gr + HN + c);
+        float act[2], amax = 0.f;
+#pragma unroll
+        for (int q = 0; q < 2; ++q) {
+          const float g = bfu((uint16_t)(gv >> (16 * q)));
+          const float up = bfu((uint16_t)(uv >> (16 * q)));
+          const float sl = rbf(g / (1.f + sycl::exp(-g)));
+          act[q] = rbf(sl * up);
+          amax = sycl::fmax(amax, sycl::fabs(act[q]));
+        }
+        amax = sycl::reduce_over_group(sg, amax, sycl::maximum<float>());
+        float inv;
+        const float ys = mx_scale(amax, inv);
+        S.a_q[(size_t)o * (INTER / 2) + u * 16 + lane] =
+            (uint8_t)(fp4_code(act[0], inv) | (fp4_code(act[1], inv) << 4));
+        if (lane == 0)
+          S.a_s[(size_t)scoff[j] * G + u * padded_rows(rows) + r] =
+              (uint8_t)e8m0_of(ys);
+      }
+      base += n;
+    }
   }
 }
 
@@ -1261,15 +1526,15 @@ inline void s8_w2(Item it, const Ptrs& P, const Scratch& S, uint8_t* slm) {
   constexpr int NT = HID / WIDE_N;  // 4 (1024)
   const auto a = mx_args(S.a_q, S.a_s, P.w2, P.w2_s, S.y2, HID, INTER,
                          R * TOPK);
+  constexpr int PF = (R >= 4) ? 1 : WIDE_PF;
 #pragma unroll 1
   for (int t = wg; t < actn * NT; t += NWG) {
     const int j = t / NT;
-    wide_tile(
+    wide_tile<PF>(
         a,
         gg::greedy::PlanRecord{
             acte[j], acto[j], scoff[j], acto[j + 1] - acto[j]},
         t % NT);
-    sycl::group_barrier(it.get_group());
   }
 }
 
@@ -1281,28 +1546,60 @@ inline void s9_out(
     const Ptrs& P,
     const Scratch& S,
     uint8_t* slm,
+    uint32_t call,
     bool fault) {
-  const int wg = it.get_group_linear_id(), lid = it.get_local_linear_id();
+  const int wg = it.get_group_linear_id();
   const float* rw = reinterpret_cast<const float*>(slm + H_RW);
   const int* re = reinterpret_cast<const int*>(slm + H_RE);
   const int* posp = reinterpret_cast<const int*>(slm + H_POSP);
   uint16_t* o2 = reinterpret_cast<uint16_t*>(slm + A9_O2);
-  for (int idx = lid; idx < R * COLS_PER_WG; idx += WGS) {
-    const int m = idx / COLS_PER_WG, c = idx % COLS_PER_WG;
-    float v = 0.f;
-    if (re[m * TOPK] >= 0)  // padding rows: not routed, zeros
+  const int lid = it.get_local_linear_id();
+  // Vector width V = max(1, (R * COLS_PER_WG) / WGS): 1 (R1,R2), 2 (R4), 4 (R8), 8 (R16)
+  // Keeps all 256 threads busy for R>=2 (128 for R=1) with coalesced vector loads/stores!
+  constexpr int V = (R * COLS_PER_WG >= WGS) ? (R * COLS_PER_WG / WGS) : 1;
+  constexpr int NTOT = (R * COLS_PER_WG) / V;  // 128 (R1), 256 (R>=2)
+  constexpr int TPR = COLS_PER_WG / V;         // threads per row
+  if (lid < NTOT) {
+    const int m = lid / TPR, c0 = (lid % TPR) * V;
+    float v[V] = {};
+    if (re[m * TOPK] >= 0) {
+      const size_t col_off = (size_t)wg * COLS_PER_WG + c0;
 #pragma unroll
-      for (int k = 0; k < TOPK; ++k)
-        v += rw[m * TOPK + k] *
-             bfu(S.y2[(size_t)posp[m * TOPK + k] * HID + wg * COLS_PER_WG + c]);
-    o2[idx] = tobf(v);
+      for (int k = 0; k < TOPK; ++k) {
+        const float w = rw[m * TOPK + k];
+        if constexpr (V == 1) {
+          v[0] += w * bfu(S.y2[(size_t)posp[m * TOPK + k] * HID + col_off]);
+        } else {
+          const sycl::vec<uint16_t, V> y =
+              *reinterpret_cast<const sycl::vec<uint16_t, V>*>(
+                  S.y2 + (size_t)posp[m * TOPK + k] * HID + col_off);
+#pragma unroll
+          for (int i = 0; i < V; ++i) v[i] += w * bfu(y[i]);
+        }
+      }
+    }
+    if constexpr (V == 1) {
+      o2[m * COLS_PER_WG + c0] = tobf(v[0]);
+    } else {
+      sycl::vec<uint16_t, V> out;
+#pragma unroll
+      for (int i = 0; i < V; ++i) out[i] = tobf(v[i]);
+      *reinterpret_cast<sycl::vec<uint16_t, V>*>(o2 + m * COLS_PER_WG + c0) = out;
+    }
   }
-  sycl::group_barrier(it.get_group());
-  if (!(P.debug & 1)) allreduce<R>(it, P, S, o2, 1, fault);
-  sycl::group_barrier(it.get_group());
-  for (int idx = lid; idx < R * COLS_PER_WG; idx += WGS) {
-    const int m = idx / COLS_PER_WG, c = idx % COLS_PER_WG;
-    P.hid_out[(size_t)m * HID + wg * COLS_PER_WG + c] = o2[idx];
+  mono_attn::slm_barrier(it);
+  if (!(P.debug & 1)) allreduce<R>(it, P, S, o2, 1, call, fault, []() {});
+  mono_attn::slm_barrier(it);
+  if (lid < NTOT) {
+    const int m = lid / TPR, c0 = (lid % TPR) * V;
+    if constexpr (V == 1) {
+      P.hid_out[(size_t)m * HID + wg * COLS_PER_WG + c0] = o2[m * COLS_PER_WG + c0];
+    } else {
+      *reinterpret_cast<sycl::vec<uint16_t, V>*>(
+          P.hid_out + (size_t)m * HID + wg * COLS_PER_WG + c0) =
+          *reinterpret_cast<const sycl::vec<uint16_t, V>*>(
+              o2 + m * COLS_PER_WG + c0);
+    }
   }
 }
 
@@ -1356,7 +1653,7 @@ inline void layer(Item it, uint8_t* slm, const Ptrs& P, const Scratch& S) {
   if (bail(2, C_QKV)) return;
   hand_off(C_MRG);
   if (bail(3, C_MRG)) return;
-  if (s4_oproj<R>(it, P, S, slm, fault)) {  // stops 9 .. 12
+  if (s4_oproj<R>(it, P, S, slm, call, fault)) {  // stops 9 .. 12
     leave(C_MRG);
     return;
   }
@@ -1390,7 +1687,7 @@ inline void layer(Item it, uint8_t* slm, const Ptrs& P, const Scratch& S) {
   hand_off(C_W2);
   if (wg == 0 && lid == 0)  // every WG has read the epoch
     cnt_ref(S.cnt[EPOCH]).store(call);
-  s9_out<R>(it, P, S, slm, fault);
+  s9_out<R>(it, P, S, slm, call, fault);
 }
 
 }  // namespace mono_q3moe

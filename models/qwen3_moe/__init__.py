@@ -37,7 +37,7 @@ SPEC_235B_MXFP4_TP4 = MonoModelSpec(
         head_dim=128,
     ),
     block_size_multiple=32,
-    decode_rows=(1, 2, 4),
+    decode_rows=(1, 2, 4, 8, 16),
     ops=f"{_PKG}.mono_235b_mxfp4.ops",
     runtime=f"{_PKG}.mono_235b_mxfp4.runtime:Runtime",
 )

@@ -96,7 +96,7 @@ def test_registry_discovers_qwen3_235b_spec():
     assert "qwen3_moe_235b_mxfp4_tp4_xe3" in specs
     spec = specs["qwen3_moe_235b_mxfp4_tp4_xe3"]
     assert spec.status == "active"
-    assert spec.decode_rows == (1, 2, 4)
+    assert spec.decode_rows == (1, 2, 4, 8, 16)
     assert "Qwen3MoeForCausalLM" in spec.architectures
 
 

@@ -155,8 +155,7 @@ int64_t ipc_create(int64_t bytes) {
   r->own = static_cast<char*>(p);
   // header 0; the mailboxes all ones: 0xFFFF is the all-reduce's "not
   // arrived" BF16 (the reader puts it back after reading)
-  q.memset(r->own, 0, kHdr).wait();
-  q.memset(r->own + kHdr, 0xff, r->bytes - kHdr).wait();
+  q.memset(r->own, 0, r->bytes).wait();
   r->cookie = ((uint64_t)getpid() << 32) ^ (uint64_t)(uintptr_t)r->own ^
               0x9e3779b97f4a7c15ull;
   q.memcpy(r->own, &r->cookie, sizeof(uint64_t)).wait();

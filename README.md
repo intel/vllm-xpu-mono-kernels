@@ -9,7 +9,7 @@ variant builds its own `libmono_<variant>.so` and registers ops under
 
 | Variant | Target | Status | Dynamic decode rows |
 |---|---|---|---|
-| `qwen3_moe_235b_mxfp4_tp4_xe3` | Qwen3-235B-A22B MXFP4, TP4, Xe3p (CRI) | `active` | `1, 2, 4` (larger batches & prefill run stock) |
+| `qwen3_moe_235b_mxfp4_tp4_xe3` | Qwen3-235B-A22B MXFP4, TP4, Xe3p (CRI) | `active` | `1, 2, 4, 8, 16` (larger batches & prefill run stock) |
 | `qwen3_moe_30b_mxfp8_tp1_xe3` | Qwen3-30B-A3B MXFP8 (FP8 attn), TP1, Xe3p (CRI) | `active` | `1, 2, 4, 8` (larger batches & prefill run stock) |
 
 ## Layout

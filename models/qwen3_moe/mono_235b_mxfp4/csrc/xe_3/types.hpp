@@ -60,13 +60,19 @@ enum { H_FAILED = 0, H_TIMEOUTS, H_WORDS = 8 };
 
 // mailbox (see allreduce in kernel.hpp): 64-bit words of 4 BF16,
 // per row bucket (1, 2, 4, 8, 16 rows), all-reduce (2), source rank, row
+// A/B double-buffered mailbox + per-WG signal pad (32-bit tags, 256 B apart per WG)
 constexpr int NBUCKET = 5;
 constexpr size_t MB_ROW_WORDS = HID / 4;                 // 1024
 constexpr size_t MB_PER_ROW = 2 * TPMAX * MB_ROW_WORDS;  // 8192
 constexpr size_t mb_base(int bi) {
   return (((size_t)1 << bi) - 1) * MB_PER_ROW;
 }
-constexpr size_t MBOX_WORDS = mb_base(NBUCKET);  // 31 x 8192 (2 MB)
+constexpr size_t MBOX_SLOT_WORDS = mb_base(NBUCKET);     // 31 x 8192 (2 MB / slot)
+// Signal pad after 2 payload slots: [ar:2][phase:2][slot:2][src:4][wg:32] x 64 u32 (256B/wg)
+constexpr size_t SIG_STRIDE_U32 = 64;
+constexpr size_t SIG_BASE_WORDS = 2 * MBOX_SLOT_WORDS;   // in uint64_t units (4 MB)
+constexpr size_t SIG_U32_COUNT = 2 * 2 * 2 * TPMAX * NWG * SIG_STRIDE_U32;
+constexpr size_t MBOX_WORDS = SIG_BASE_WORDS + (SIG_U32_COUNT + 1) / 2;
 
 // arguments. 16-bit activations / weights are BF16 bit patterns (uint16_t).
 struct Ptrs {

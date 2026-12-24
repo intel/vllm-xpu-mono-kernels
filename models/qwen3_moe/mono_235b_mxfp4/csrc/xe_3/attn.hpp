@@ -359,10 +359,11 @@ inline void q_rows(Item it, const Args& A, uint8_t* slm) {
       const float* src = row + (wh[u] < NQ ? wh[u] * HD : K_ROW) + lane * 8;
       const sycl::float4 x0 = reinterpret_cast<const sycl::float4*>(src)[0];
       const sycl::float4 x1 = reinterpret_cast<const sycl::float4*>(src)[1];
-      const sycl::float4 v0 =
-          reinterpret_cast<const sycl::float4*>(row + V_ROW + lane * 8)[0];
-      const sycl::float4 v1 =
-          reinterpret_cast<const sycl::float4*>(row + V_ROW + lane * 8)[1];
+      sycl::float4 v0(0.f), v1(0.f);
+      if (wh[u] == NQ) {
+        v0 = reinterpret_cast<const sycl::float4*>(row + V_ROW + lane * 8)[0];
+        v1 = reinterpret_cast<const sycl::float4*>(row + V_ROW + lane * 8)[1];
+      }
       // rope table: dims (lane * 8 + i) & 63, cos then sin
       const uint16_t* cs = A.cos_sin + hpos[mm[u]] * HD + (lane & 7) * 8;
       const sycl::vec<uint16_t, 8> cc =
@@ -757,13 +758,15 @@ inline void wg_combine(Item it, const Args& A, const Out& out, uint8_t* slm) {
       sycl::float4 x0[8], x1[8];
 #pragma unroll
       for (int k = 0; k < 8; ++k) {
-        const int w = sycl::min(wb + k, w1);
-        const size_t p = (size_t)m * NWG + w;
-        e[k] = *reinterpret_cast<const sycl::float2*>(A.att_ml +
-                                                     (p * NQ + h) * 2);
-        const float* src = A.att_o + p * ATT + h * HD + d0;
-        x0[k] = *reinterpret_cast<const sycl::float4*>(src);
-        x1[k] = *reinterpret_cast<const sycl::float4*>(src + 64);
+        if (wb + k <= w1) {
+          const int w = wb + k;
+          const size_t p = (size_t)m * NWG + w;
+          e[k] = *reinterpret_cast<const sycl::float2*>(A.att_ml +
+                                                       (p * NQ + h) * 2);
+          const float* src = A.att_o + p * ATT + h * HD + d0;
+          x0[k] = *reinterpret_cast<const sycl::float4*>(src);
+          x1[k] = *reinterpret_cast<const sycl::float4*>(src + 64);
+        }
       }
       float Mn = M;
 #pragma unroll

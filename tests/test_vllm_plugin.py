@@ -12,6 +12,7 @@ from vllm.model_executor import specialized_decode as sd
 from vllm_xpu_mono_kernels import registry
 from vllm_xpu_mono_kernels.models.qwen3_moe import SPEC
 from vllm_xpu_mono_kernels.models.qwen3_moe.mono_235b_mxfp4 import ops, runtime
+from vllm_xpu_mono_kernels.models.qwen3_moe.sdec_mxfp4 import ops as sdec_ops
 from vllm_xpu_mono_kernels.vllm_plugin import provider as plugin_provider
 
 
@@ -89,6 +90,8 @@ def _clean(monkeypatch):
     monkeypatch.setattr(sd, "_platform", lambda: "xpu")
     monkeypatch.setattr(ops, "platform_reasons", lambda: [])
     monkeypatch.setattr(ops, "max_context", lambda: 32768)
+    monkeypatch.setattr(sdec_ops, "platform_reasons", lambda: [])
+    monkeypatch.setattr(sdec_ops, "max_context", lambda: 1 << 30)
 
 
 def test_registry_discovers_qwen3_235b_spec():
@@ -104,7 +107,7 @@ def test_provider_seam_registration_and_static_selection():
     assert plugin_provider.has_provider_seam()
     plugin_provider.register_providers()
     providers = sd.decode_providers("Qwen3MoeForCausalLM", "xpu")
-    assert [p.name for p in providers] == ["qwen3_moe_235b_mxfp4_tp4_xe3p", "qwen3_moe_30b_mxfp8_tp1_xe3p"]
+    assert [p.name for p in providers] == ["qwen3_moe_235b_mxfp4_tp4_xe3p", "qwen3_moe_30b_mxfp8_tp1_xe3p", "qwen3_moe_sdec_mxfp4_xe3p"]
     assert providers[0].priority == 100
     assert providers[0].auto is True
 
@@ -250,3 +253,23 @@ def test_cri_runtime_kv_view_prepack_and_slot_mapping(monkeypatch):
     assert captured["bt"].shape == (2, 8)
     assert torch.equal(captured["sl"], torch.tensor([5, 6], dtype=torch.int32))
     assert torch.equal(captured["sm"], torch.tensor([10, 20], dtype=torch.long))
+
+
+def test_sdec_mxfp4_spec_registration_and_selection():
+    specs = registry.specs()
+    assert "qwen3_moe_sdec_mxfp4_xe3p" in specs
+    spec = specs["qwen3_moe_sdec_mxfp4_xe3p"]
+    assert spec.status == "active"
+    assert spec.tp_sizes == (1, 2, 4)
+    assert spec.decode_rows == tuple(range(1, 65))
+
+    plugin_provider.register_providers()
+    # Explicit backend selection picks sdec_mxfp4 on TP4
+    cfg_explicit = _q3moe_config(
+        additional_config={"decode_backend": "qwen3_moe_sdec_mxfp4_xe3p"}
+    )
+    assert sd.resolve_decode_provider(cfg_explicit).name == "qwen3_moe_sdec_mxfp4_xe3p"
+
+    # TP2 (not served by mono_235b TP4 or mono_30b TP1) auto-selects sdec_mxfp4
+    cfg_tp2 = _q3moe_config(**{"parallel_config.tensor_parallel_size": 2})
+    assert sd.resolve_decode_provider(cfg_tp2).name == "qwen3_moe_sdec_mxfp4_xe3p"

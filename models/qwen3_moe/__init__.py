@@ -74,5 +74,30 @@ SPEC_30B_MXFP8_TP1 = MonoModelSpec(
     runtime=f"{_PKG}.mono_30b_mxfp8.runtime:Runtime",
 )
 
+# Qwen3-MoE MXFP4 local-fusion specialized decode, TP1/2/4, Xe3p (CRI)
+SPEC_SDEC_MXFP4 = MonoModelSpec(
+    name="qwen3_moe_sdec_mxfp4_xe3p",
+    description="Qwen3-MoE MXFP4 local-fusion specialized decode, TP1/2/4, Xe3p (CRI)",
+    owner="vllm-xpu",
+    status="active",
+    architectures={
+        "Qwen3MoeForCausalLM":
+        "vllm.model_executor.models.qwen3_moe:Qwen3MoeForCausalLM",
+    },
+    model_state="default",
+    isa="xe3p",
+    tp_sizes=(1, 2, 4),
+    dtypes=("bfloat16",),
+    quantizations=None,  # MXFP4 weight layouts validated in Stage 2/3
+    kv_cache_dtypes=("auto", "fp8", "fp8_e4m3"),
+    shapes=dict(
+        head_dim=128,
+    ),
+    block_size_multiple=1,
+    decode_rows=tuple(range(1, 65)),
+    ops=f"{_PKG}.sdec_mxfp4.ops",
+    runtime=f"{_PKG}.sdec_mxfp4.runtime:Runtime",
+)
+
 SPEC = SPEC_235B_MXFP4_TP4
-SPECS = (SPEC_235B_MXFP4_TP4, SPEC_30B_MXFP8_TP1)
+SPECS = (SPEC_235B_MXFP4_TP4, SPEC_30B_MXFP8_TP1, SPEC_SDEC_MXFP4)

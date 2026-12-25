@@ -58,8 +58,14 @@ include(${CMAKE_SOURCE_DIR}/cmake/mono.cmake)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 execute_process(
-  COMMAND ${Python3_EXECUTABLE} -c "import torch; print(torch.utils.cmake_prefix_path)"
-  OUTPUT_VARIABLE _TORCH_PREFIX OUTPUT_STRIP_TRAILING_WHITESPACE)
+  COMMAND ${Python3_EXECUTABLE} -c [=[
+import torch
+if getattr(torch.version, 'xpu', None) is None:
+    raise SystemExit(f'Native kernels require PyTorch XPU, found torch {torch.__version__}. See README.md.')
+print(torch.utils.cmake_prefix_path)
+]=]
+  OUTPUT_VARIABLE _TORCH_PREFIX OUTPUT_STRIP_TRAILING_WHITESPACE
+  COMMAND_ERROR_IS_FATAL ANY)
 list(APPEND CMAKE_PREFIX_PATH ${_TORCH_PREFIX})
 find_package(Torch REQUIRED)
 get_filename_component(_TORCH_LIB_DIR "${TORCH_LIBRARY}" DIRECTORY)

@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""vllm-xpu-mono: unified vLLM XPU plugin for mono decode kernels.
-
-  VLLM_XPU_KERNELS_SRC=/path/to/vllm-xpu-kernels pip install --no-build-isolation --no-deps -e .
-"""
+"""Build selected mono libraries and install them next to their Python wrappers."""
 
 import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from setuptools import Extension, find_packages, setup
@@ -46,6 +44,8 @@ def extensions():
         raise ValueError(f"Unregistered architectures: {sorted(architectures - available)}")
     if not result and (models or architectures):
         raise ValueError("No matching mono kernel implementations")
+    if not result:
+        print("vllm-xpu-mono: Python-only install (no native kernels selected)")
     return result
 
 
@@ -65,6 +65,7 @@ class CMakeBuild(build_ext):
             libs = ";".join(e.lib_name for e in self.extensions)
             subprocess.check_call([
                 "cmake", "-S", str(ROOT), "-B", str(build_dir), "-G", "Ninja",
+                f"-DPython3_EXECUTABLE={sys.executable}",
                 "-DCMAKE_CXX_COMPILER=icpx", "-DMONO_MODELS=", "-DMONO_ARCHS=",
                 f"-DMONO_LIBRARIES={libs}",
             ])
@@ -94,16 +95,9 @@ packages.extend(
 )
 
 setup(
-    name="vllm-xpu-mono",
-    version="0.1.0",
     packages=packages,
     package_dir={"vllm_xpu_mono.models": "models"},
+    include_package_data=False,
     ext_modules=extensions(),
     cmdclass={"build_ext": CMakeBuild},
-    entry_points={
-        "vllm.general_plugins": [
-            "xpu_mono = vllm_xpu_mono.vllm_plugin:register"
-        ],
-    },
-    python_requires=">=3.10",
 )

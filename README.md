@@ -41,24 +41,35 @@ tests/
 
 ## Build & Install
 
-Requires Intel DPC++ (`icpx` >= 2026.2), PyTorch XPU, `vllm-xpu-kernels` source
-checkout (`VLLM_XPU_KERNELS_SRC`), and `cutlass-sycl` (`CUTLASS_SYCL_SRC`,
-default `$VLLM_XPU_KERNELS_SRC/.deps/cutlass-sycl-src`).
+Build in your vLLM environment with its existing **PyTorch XPU**. For a fresh
+environment, set `TORCH_VERSION` to the version required by vLLM and install:
 
 ```bash
-VLLM_XPU_KERNELS_SRC=/path/to/vllm-xpu-kernels \
-CUTLASS_SYCL_SRC=/path/to/cutlass-sycl-src \
-pip install --no-build-isolation --no-deps -e .
+python -m pip install "torch==$TORCH_VERSION" --index-url https://download.pytorch.org/whl/xpu
+```
+
+Native builds require Python >= 3.10, setuptools >= 64, CMake >= 3.26, Ninja,
+Intel DPC++ (`icpx` >= 2026.2) and the kernel sources:
+
+```bash
+export VLLM_XPU_KERNELS_SRC=/path/to/vllm-xpu-kernels
+# Set CUTLASS_SYCL_SRC if not using $VLLM_XPU_KERNELS_SRC/.deps/cutlass-sycl-src
+MONO_ARCHS=xe3p python -m pip install --no-build-isolation --no-deps -e .
+
+# Verify both libraries load without starting vLLM.
+python - <<'PY'
+from vllm_xpu_mono.models.qwen3_moe.mono_235b_mxfp4 import ops as fp4
+from vllm_xpu_mono.models.qwen3_moe.mono_30b_mxfp8 import ops as fp8
+print(fp4.namespace(), fp8.namespace())
+PY
 ```
 
 ### Architecture selection
 
 `MONO_MODELS` selects model folders and `MONO_ARCHS` selects kernel ISAs
-using the same names as `MonoModelSpec.isa`. Both accept comma- or semicolon-separated names. For example:
+using the same names as `MonoModelSpec.isa`. Both accept comma- or semicolon-separated names. For direct CMake builds:
 
 ```bash
-# With the source paths above exported:
-MONO_MODELS=qwen3_moe MONO_ARCHS=xe3p pip install --no-build-isolation --no-deps -e .
 cmake -S . -B build-xe3p -DCMAKE_CXX_COMPILER=icpx -DMONO_ARCHS=xe3p
 ```
 
@@ -91,6 +102,10 @@ VLLM_PLUGINS=xpu_mono vllm serve intel-ai/Qwen3-235B-A22B-Instruct-2507-MXFP4 \
 ```
 
 ## Tests
+
+Install pytest separately when using `--no-deps`. For CPU-only development,
+leave the build variables unset and run `python -m pip install -e '.[test]'`
+in an environment with CPU PyTorch. This installs no native libraries.
 
 ```bash
 # Implementation package discovery (CPU)

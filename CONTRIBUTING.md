@@ -2,7 +2,9 @@
 
 ### License
 
-<PROJECT NAME> is licensed under the terms in [LICENSE]<link to license file in repo>. By contributing to the project, you agree to the license and copyright terms therein and release your contribution under these terms.
+vLLM XPU Mono Kernels is licensed under the [Apache License 2.0](LICENSE).
+By contributing to the project, you agree to the license and copyright terms
+therein and release your contribution under these terms.
 
 ### Sign your work
 

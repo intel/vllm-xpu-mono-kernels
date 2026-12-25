@@ -1,4 +1,4 @@
-include CMakeLists.txt
+include CMakeLists.txt CONTRIBUTING.md SECURITY.md docs/supported_models.md
 recursive-include cmake *.cmake
 recursive-include csrc *.h *.hpp
 recursive-include models build.json CMakeLists.txt *.h *.hpp *.cpp

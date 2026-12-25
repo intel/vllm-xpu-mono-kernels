@@ -6,10 +6,8 @@
 // Xe core), both tensor-parallel all-reduces done inside the kernel through
 // mailboxes in the peer cards' memory (Level Zero IPC).
 //
-// The ops are registered into torch.ops._xpu_C (torch_bindings.cpp, a library
-// fragment next to vllm-xpu-kernels' own ops). Checked here (the device must
-// be CRI with at least 32 Xe cores), implemented in xe_3p/. Python wrapper:
-// vllm_xpu_mono_decode.
+// torch_bindings.cpp registers the ops in this variant's namespace.
+// The Python wrappers live in ops.py. The kernels require at least 32 Xe cores.
 //
 // Use (one process per GPU, TP ranks 0..3, the same calls in the same order
 // on every rank):

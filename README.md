@@ -1,6 +1,6 @@
-# vllm-xpu-mono
+# vLLM XPU Mono Kernels
 
-Out-of-tree vLLM plugin for specialized (mono) decode kernels on Intel XPU.
+`vllm-xpu-mono-kernels` is an out-of-tree vLLM plugin for specialized (mono) decode kernels on Intel XPU.
 
 See [Supported Models](docs/supported_models.md) for hardware requirements,
 quantization formats, tensor parallel sizes, and decode row counts.
@@ -15,7 +15,7 @@ python -m pip install "torch==$TORCH_VERSION" --index-url https://download.pytor
 ```
 
 Native builds require Python >= 3.10, setuptools >= 64, CMake >= 3.26, Ninja,
-Intel DPC++ (`icpx` >= 2026.2) and the kernel sources:
+Intel DPC++ (`icpx` >= 2026.2) and a [vLLM XPU Kernels](https://github.com/vllm-project/vllm-xpu-kernels) source checkout:
 
 ```bash
 export VLLM_XPU_KERNELS_SRC=/path/to/vllm-xpu-kernels
@@ -24,16 +24,16 @@ MONO_ARCHS=xe3p python -m pip install --no-build-isolation --no-deps -e .
 
 # Verify the Qwen3-MoE libraries load without starting vLLM.
 python - <<'PY'
-from vllm_xpu_mono.models.qwen3_moe.mono_235b_mxfp4 import ops as fp4
-from vllm_xpu_mono.models.qwen3_moe.mono_30b_mxfp8 import ops as fp8
+from vllm_xpu_mono_kernels.models.qwen3_moe.mono_235b_mxfp4 import ops as fp4
+from vllm_xpu_mono_kernels.models.qwen3_moe.mono_30b_mxfp8 import ops as fp8
 print(fp4.namespace(), fp8.namespace())
 PY
 ```
 
 ## Usage with vLLM
 
-Requires `vLLM` with the specialized decode provider seam
-(`vllm/model_executor/specialized_decode.py`). Enable with `--monokernel` (and
+Requires the specialized decode provider API from
+[vLLM PR #74887](https://github.com/vllm-project/vllm/pull/74887). Enable with `--monokernel` (and
 ensure `VLLM_PLUGINS` includes `xpu_mono` or is unset):
 
 ```bash
@@ -46,8 +46,8 @@ VLLM_PLUGINS=xpu_mono vllm serve intel-ai/Qwen3-235B-A22B-Instruct-2507-MXFP4 \
 
 ### Project Layout
 
-- `vllm_xpu_mono/` defines model specs, discovers implementations, and loads native libraries.
-- `vllm_xpu_mono/vllm_plugin/` registers decode providers and handles dispatch.
+- `vllm_xpu_mono_kernels/` defines model specs, discovers implementations, and loads native libraries.
+- `vllm_xpu_mono_kernels/vllm_plugin/` registers decode providers and handles dispatch.
 - `models/<model>/` contains the build manifest, implementations, and kernel tests.
 - `tests/` covers package discovery and vLLM integration.
 
@@ -65,10 +65,9 @@ cmake -S . -B build-xe3p -DCMAKE_CXX_COMPILER=icpx -DMONO_ARCHS=xe3p
 
 By default setuptools selects implementations whose required environment
 variables are set; direct CMake selects all registered implementations.
-Only `xe3p` kernels targeting CRI are currently registered. An unknown ISA is an
-error, not a fallback to another architecture. Use a fresh build directory
-when changing architecture sets. `MONO_AOT_DEVICES_<variant>` narrows a variant's
-AOT device list (empty for JIT); it does not port a kernel to another GPU.
+Each implementation is compiled and linked independently. The `xe3p` profile
+uses `-fsycl-targets=intel_gpu_cri`. Set `MONO_AOT_DEVICES_<variant>` to an
+empty string for JIT. Use a fresh build directory when changing architectures.
 
 ### Adding a Model
 
@@ -77,7 +76,7 @@ Register each library in the model manifest with its `implementation` package, `
 `requires_env`. In the model CMake file, guard variant-specific dependency
 checks with `MONO_SELECTED_LIBRARIES` and call `mono_add_model_library`.
 The helper loads `cmake/arch/<isa>.cmake` in function scope for
-that target only. Device names such as `cri` are AOT targets, not ISA names.
+that target only. Set `MONO_SYCL_TARGET` in the ISA profile.
 Register matching runtime specs and device guards separately; building a library does
 not enable dispatch on another platform.
 Document the configuration in [Supported Models](docs/supported_models.md).
@@ -92,7 +91,7 @@ in an environment with CPU PyTorch. This installs no native libraries.
 # Implementation package discovery (CPU)
 pytest -v --import-mode=append --noconftest tests/test_implementations.py
 
-# Plugin <-> vLLM seam integration tests (CPU)
+# Plugin integration (CPU, requires the vLLM provider API above)
 pytest -v --import-mode=append --noconftest tests/test_vllm_plugin.py
 
 # TP4 kernel + fault-injection tests (4x CRI)

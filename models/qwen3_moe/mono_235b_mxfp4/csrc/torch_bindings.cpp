@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The mono_q3moe ops in this model's own namespace
-// torch.ops.xpu_mono_qwen3_moe (MONO_OP_NAMESPACE), instead of
-// the prototype's TORCH_LIBRARY_FRAGMENT(_xpu_C): no load-order dependency on
-// vllm-xpu-kernels and no clash with its ops. Schemas unchanged.
+// Register the Qwen3-235B-A22B MXFP4 TP4 ops under MONO_OP_NAMESPACE.
 #include "mono_library.h"
 
 #include "interface.h"

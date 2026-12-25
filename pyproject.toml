@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vllm-xpu-mono-kernels"
+version = "0.1.0"
+description = "Specialized decode kernels for vLLM on Intel XPU"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["torch"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.entry-points."vllm.general_plugins"]
+xpu_mono = "vllm_xpu_mono_kernels.vllm_plugin:register"

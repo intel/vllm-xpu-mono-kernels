@@ -14,12 +14,24 @@ environment, set `TORCH_VERSION` to the version required by vLLM and install:
 python -m pip install "torch==$TORCH_VERSION" --index-url https://download.pytorch.org/whl/xpu
 ```
 
-Native builds require Python >= 3.10, setuptools >= 64, CMake >= 3.26, Ninja,
-Intel DPC++ (`icpx` >= 2026.2) and a [vLLM XPU Kernels](https://github.com/vllm-project/vllm-xpu-kernels) source checkout:
+Native builds require Python >= 3.10, setuptools >= 77.0.3, CMake >= 3.26,
+Ninja and Intel DPC++ (`icpx` >= 2026.2). From the Mono repository root,
+check out the tested [vLLM XPU Kernels](https://github.com/vllm-project/vllm-xpu-kernels)
+revision for its GEMM headers. You do not need to build it.
 
 ```bash
-export VLLM_XPU_KERNELS_SRC=/path/to/vllm-xpu-kernels
-# Set CUTLASS_SYCL_SRC if not using $VLLM_XPU_KERNELS_SRC/.deps/cutlass-sycl-src
+git clone https://github.com/vllm-project/vllm-xpu-kernels.git ../vllm-xpu-kernels
+export VLLM_XPU_KERNELS_SRC="$(cd ../vllm-xpu-kernels && pwd)"
+git -C "$VLLM_XPU_KERNELS_SRC" checkout 450774136b81221b9ed90a595c5aae9ae3444540
+```
+
+CMake uses `CUTLASS_SYCL_SRC` if set, otherwise reuses
+`$VLLM_XPU_KERNELS_SRC/.deps/cutlass-sycl-src` or downloads the pinned
+[SYCL-TLA headers](https://github.com/intel/sycl-tla/tree/7b112378bc05c5155a61f71156de3aa08bc153f9).
+For offline builds or a different vLLM XPU Kernels revision, set `CUTLASS_SYCL_SRC`
+to an `intel/sycl-tla` checkout matching its `CUTLASS_REVISION`.
+
+```bash
 MONO_ARCHS=xe3p python -m pip install --no-build-isolation --no-deps -e .
 
 # Verify the Qwen3-MoE libraries load without starting vLLM.
@@ -98,3 +110,7 @@ pytest -v --import-mode=append --noconftest tests/test_vllm_plugin.py
 cd models/qwen3_moe
 PYTHONPATH=. MONO_Q3MOE_TP4_DEVICES=0,1,2,3 pytest -v --import-mode=append --noconftest tests/test_mono_q3moe_235b_mxfp4_tp4.py
 ```
+
+## License
+
+[Apache License 2.0](LICENSE)

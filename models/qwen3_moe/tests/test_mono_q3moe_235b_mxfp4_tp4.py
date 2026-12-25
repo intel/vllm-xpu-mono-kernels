@@ -14,7 +14,7 @@ import torch
 import torch.multiprocessing as mp
 
 from tests import mono_q3moe_235b_mxfp4_ref as ref
-from vllm_xpu_mono.models.qwen3_moe.mono_235b_mxfp4 import ops
+from vllm_xpu_mono_kernels.models.qwen3_moe.mono_235b_mxfp4 import ops
 
 DEVICES = [
     int(d) for d in os.environ.get("MONO_Q3MOE_TP4_DEVICES", "0,1,2,3").split(",")

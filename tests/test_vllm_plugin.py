@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CPU integration tests for the vllm-xpu-mono plugin <-> vLLM seam."""
+"""CPU integration tests for the vllm-xpu-mono-kernels plugin <-> vLLM seam."""
 
 from types import SimpleNamespace
 
@@ -9,10 +9,10 @@ from torch import nn
 
 from vllm.config import CompilationMode, CUDAGraphMode
 from vllm.model_executor import specialized_decode as sd
-from vllm_xpu_mono import registry
-from vllm_xpu_mono.models.qwen3_moe import SPEC
-from vllm_xpu_mono.models.qwen3_moe.mono_235b_mxfp4 import ops, runtime
-from vllm_xpu_mono.vllm_plugin import provider as plugin_provider
+from vllm_xpu_mono_kernels import registry
+from vllm_xpu_mono_kernels.models.qwen3_moe import SPEC
+from vllm_xpu_mono_kernels.models.qwen3_moe.mono_235b_mxfp4 import ops, runtime
+from vllm_xpu_mono_kernels.vllm_plugin import provider as plugin_provider
 
 
 def _q3moe_config(**overrides):

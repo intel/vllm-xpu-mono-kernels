@@ -6,7 +6,7 @@ from typing import Optional, Sequence
 
 import torch
 
-from vllm_xpu_mono.loader import load_ops
+from vllm_xpu_mono_kernels.loader import load_ops
 
 NAME = "qwen3_moe_235b_mxfp4_tp4_xe3p"
 ROW_BUCKETS = (1, 2, 4, 8, 16)

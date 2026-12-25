@@ -13,8 +13,8 @@ _registered = False
 
 
 def _route_logs() -> None:
-    """Attach vLLM's handlers so ``vllm_xpu_mono.*`` logs appear in vLLM output."""
-    ours, theirs = logging.getLogger("vllm_xpu_mono"), logging.getLogger("vllm")
+    """Attach vLLM's handlers so ``vllm_xpu_mono_kernels.*`` logs appear in vLLM output."""
+    ours, theirs = logging.getLogger("vllm_xpu_mono_kernels"), logging.getLogger("vllm")
     if not ours.handlers:
         for handler in theirs.handlers:
             ours.addHandler(handler)
@@ -32,18 +32,18 @@ def register() -> None:
     if not current_platform.is_xpu():
         return
     _route_logs()
-    from vllm_xpu_mono import registry
+    from vllm_xpu_mono_kernels import registry
 
     from .provider import has_provider_seam, register_providers
 
     if not has_provider_seam():
         logger.warning(
-            "vllm-xpu-mono: vllm.model_executor.specialized_decode not found; "
+            "vllm-xpu-mono-kernels: vllm.model_executor.specialized_decode not found; "
             "skipping provider registration"
         )
         return
     register_providers()
     logger.debug(
-        "vllm-xpu-mono: registered decode providers: %s",
+        "vllm-xpu-mono-kernels: registered decode providers: %s",
         ", ".join(registry.specs()),
     )

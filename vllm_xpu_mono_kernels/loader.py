@@ -21,7 +21,7 @@ def load_ops(package_file: str, name: str):
         lib = library_path(package_file, name)
         if lib is None:
             raise ImportError(
-                f"vllm-xpu-mono: libmono_{name}.so is not built (build with "
+                f"vllm-xpu-mono-kernels: libmono_{name}.so is not built (build with "
                 f"MONO_MODELS including {Path(package_file).parent.parent.name})")
         torch.ops.load_library(str(lib))
         _loaded.add(name)

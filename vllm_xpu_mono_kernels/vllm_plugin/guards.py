@@ -54,6 +54,6 @@ class FailStop:
         if votes.any():
             ranks = [r for r, v in enumerate(votes.tolist()) if v]
             raise RuntimeError(
-                f"vllm-xpu-mono decode: TP ranks {ranks} gave up an in-kernel "
+                f"vllm-xpu-mono-kernels decode: TP ranks {ranks} gave up an in-kernel "
                 "wait (a stalled peer GPU); stopping the engine"
             )

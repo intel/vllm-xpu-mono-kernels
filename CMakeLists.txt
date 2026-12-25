@@ -1,5 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.26)
-project(vllm_xpu_mono LANGUAGES CXX)
+project(vllm_xpu_mono_kernels LANGUAGES CXX)
 
 # Each model declares its variants once. setup.py passes exact library names
 # after checking per-variant build requirements.

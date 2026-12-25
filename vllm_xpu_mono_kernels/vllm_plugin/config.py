@@ -3,8 +3,8 @@
 
 import torch
 
-from vllm_xpu_mono import registry
-from vllm_xpu_mono.spec import MonoModelSpec
+from vllm_xpu_mono_kernels import registry
+from vllm_xpu_mono_kernels.spec import MonoModelSpec
 
 _DTYPE_NAMES = {
     torch.float16: "float16",

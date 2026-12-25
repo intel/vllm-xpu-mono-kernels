@@ -2,7 +2,7 @@
 """The generic mono decode executor (layer mode): one routing decision per
 step, then the model runtime's kernel per decoder layer inside vLLM's layer
 loop. Model-agnostic: everything model-specific is in the spec's
-``ModelRuntime`` (``vllm_xpu_mono.spec``)."""
+``ModelRuntime`` (``vllm_xpu_mono_kernels.spec``)."""
 
 import logging
 from collections.abc import Callable, Mapping
@@ -15,8 +15,8 @@ from torch import nn
 from vllm.config import CUDAGraphMode
 from vllm.distributed import get_tp_group
 from vllm.forward_context import get_forward_context, is_forward_context_available
-from vllm_xpu_mono import registry
-from vllm_xpu_mono.spec import LayerKernel, MonoModelSpec
+from vllm_xpu_mono_kernels import registry
+from vllm_xpu_mono_kernels.spec import LayerKernel, MonoModelSpec
 
 from .guards import FailStop, bind_reasons, tp_agree
 
@@ -47,7 +47,7 @@ def agree(spec: MonoModelSpec, reasons: list[str], what: str) -> None:
     if not tp_agree(not reasons, get_tp_group().cpu_group):
         why = "; ".join(reasons) if reasons else "another TP rank refused"
         raise ValueError(
-            f"vllm-xpu-mono decode [{spec.name}] (--monokernel) does not support "
+            f"vllm-xpu-mono-kernels decode [{spec.name}] (--monokernel) does not support "
             f"{what}: {why} (without the switch vLLM's decode runs)")
 
 
@@ -66,7 +66,7 @@ class SpecializedDecode:
         self.binds = 0
         self.mono_steps = self.stock_steps = self.captured_graphs = 0
         logger.info(
-            "vllm-xpu-mono decode [%s]: %d decoder layers on the mono kernels "
+            "vllm-xpu-mono-kernels decode [%s]: %d decoder layers on the mono kernels "
             "for decode steps of %s rows; other steps run vLLM's layers",
             spec.name, len(self.runtime.layers),
             "/".join(map(str, spec.decode_rows)))
@@ -81,7 +81,7 @@ class SpecializedDecode:
         """Binds the caches vLLM just bound (the memory-profiling cache, then
         the real one); never inside graph capture."""
         assert not torch.xpu.is_current_stream_capturing(), (
-            "vllm-xpu-mono decode: KV caches bound inside graph capture")
+            "vllm-xpu-mono-kernels decode: KV caches bound inside graph capture")
         self._bound = None
         key = self._key()
         if key is None:
@@ -89,7 +89,7 @@ class SpecializedDecode:
         agree(self.spec, bind_reasons(self.runtime.bind), "the KV caches")
         self._bound = key
         self.binds += 1
-        logger.info("vllm-xpu-mono decode [%s]: caches bound (%d time%s)",
+        logger.info("vllm-xpu-mono-kernels decode [%s]: caches bound (%d time%s)",
                     self.spec.name, self.binds, "" if self.binds == 1 else "s")
 
     def _context(self) -> Any:
@@ -100,7 +100,7 @@ class SpecializedDecode:
             return None
         if self._key() != self._bound:
             raise RuntimeError(
-                "vllm-xpu-mono decode: the KV cache was re-bound without "
+                "vllm-xpu-mono-kernels decode: the KV cache was re-bound without "
                 "bind_caches (ModelState.initialize_kv_cache)")
         return context
 

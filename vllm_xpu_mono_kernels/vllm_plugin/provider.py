@@ -6,8 +6,8 @@ import logging
 
 from torch import nn
 
-from vllm_xpu_mono import registry
-from vllm_xpu_mono.spec import MonoModelSpec
+from vllm_xpu_mono_kernels import registry
+from vllm_xpu_mono_kernels.spec import MonoModelSpec
 
 from .config import common_reasons, spec_reasons
 
@@ -41,7 +41,7 @@ def _provider(spec: MonoModelSpec):
 
         if spec.status == "deprecated":
             logging.getLogger(__name__).warning(
-                "vllm-xpu-mono: model %s is deprecated", spec.name
+                "vllm-xpu-mono-kernels: model %s is deprecated", spec.name
             )
         bb = _backbone(model)
         decode = SpecializedDecode(spec, bb)

@@ -4,8 +4,8 @@
 Two sources, merged by spec name:
 
 - the repo's own ``models/<name>/`` folders (installed as
-  ``vllm_xpu_mono.models.<name>``), each exporting ``SPEC`` or ``SPECS``;
-- the ``vllm_xpu_mono.models`` entry-point group, so another team can ship a
+  ``vllm_xpu_mono_kernels.models.<name>``), each exporting ``SPEC`` or ``SPECS``;
+- the ``vllm_xpu_mono_kernels.models`` entry-point group, so another team can ship a
   model in its own package (``name = "pkg.module:SPEC"``) without touching
   this repo.
 
@@ -22,7 +22,7 @@ from .spec import API_VERSION, MonoModelSpec
 
 logger = logging.getLogger(__name__)
 
-ENTRY_POINT_GROUP = "vllm_xpu_mono.models"
+ENTRY_POINT_GROUP = "vllm_xpu_mono_kernels.models"
 
 _specs: dict[str, MonoModelSpec] | None = None
 
@@ -36,11 +36,11 @@ def register_model_spec(spec: MonoModelSpec) -> None:
 def _validate(spec: MonoModelSpec) -> None:
     if spec.api_version != API_VERSION:
         raise ValueError(
-            f"vllm-xpu-mono model {spec.name}: api_version {spec.api_version}, "
+            f"vllm-xpu-mono-kernels model {spec.name}: api_version {spec.api_version}, "
             f"this core implements {API_VERSION}")
     if not spec.architectures or not spec.runtime or not spec.ops:
         raise ValueError(
-            f"vllm-xpu-mono model {spec.name}: architectures, runtime and "
+            f"vllm-xpu-mono-kernels model {spec.name}: architectures, runtime and "
             "ops are required")
 
 
@@ -53,7 +53,7 @@ def _builtin() -> Iterable[MonoModelSpec]:
         try:
             mod = importlib.import_module(f"{models.__name__}.{info.name}")
         except Exception as e:  # a broken model must not break the others
-            logger.warning("vllm-xpu-mono: skipping model %s: %s", info.name, e)
+            logger.warning("vllm-xpu-mono-kernels: skipping model %s: %s", info.name, e)
             continue
         specs_attr = getattr(mod, "SPECS", None)
         if specs_attr is not None:
@@ -71,7 +71,7 @@ def _external() -> Iterable[MonoModelSpec]:
         try:
             spec = ep.load()
         except Exception as e:
-            logger.warning("vllm-xpu-mono: skipping model entry point %s: %s",
+            logger.warning("vllm-xpu-mono-kernels: skipping model entry point %s: %s",
                            ep.name, e)
             continue
         if isinstance(spec, MonoModelSpec):
@@ -90,7 +90,7 @@ def specs() -> dict[str, MonoModelSpec]:
                 logger.warning("%s", e)
                 continue
             if spec.name in found:
-                logger.warning("vllm-xpu-mono: model %s registered twice; "
+                logger.warning("vllm-xpu-mono-kernels: model %s registered twice; "
                                "keeping the first", spec.name)
                 continue
             found[spec.name] = spec
@@ -103,7 +103,7 @@ def get(name: str) -> MonoModelSpec:
         return specs()[name]
     except KeyError:
         raise KeyError(
-            f"vllm-xpu-mono: no model {name!r} (known: {', '.join(specs())})"
+            f"vllm-xpu-mono-kernels: no model {name!r} (known: {', '.join(specs())})"
         ) from None
 
 
@@ -119,7 +119,7 @@ def architectures() -> dict[str, str]:
         for arch, base in spec.architectures.items():
             if out.setdefault(arch, base) != base:
                 raise ValueError(
-                    f"vllm-xpu-mono: models disagree on the vLLM class of "
+                    f"vllm-xpu-mono-kernels: models disagree on the vLLM class of "
                     f"{arch}: {out[arch]} vs {base} ({spec.name})")
     return out
 

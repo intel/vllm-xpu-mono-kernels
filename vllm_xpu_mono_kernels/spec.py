@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The model-level contract of vllm-xpu-mono.
+"""The model-level contract of vllm-xpu-mono-kernels.
 
 Each package under ``models/`` represents a model family. Its ``__init__.py``
 exports a ``MonoModelSpec`` as ``SPEC`` or multiple variants as ``SPECS``. The
-core (``vllm_xpu_mono.vllm_plugin``) is model-agnostic: it reads the spec to
+core (``vllm_xpu_mono_kernels.vllm_plugin``) is model-agnostic: it reads the spec to
 
 1. decide which vLLM architectures to override (``architectures``),
 2. refuse deployments the model cannot serve (the data fields, plus

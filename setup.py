@@ -35,7 +35,7 @@ def extensions():
                 continue
             missing = [e for e in cfg.get("requires_env", []) if not os.getenv(e)]
             if missing and not (architectures or models):
-                print(f"vllm-xpu-mono: skipping {lib} (needs {', '.join(missing)})")
+                print(f"vllm-xpu-mono-kernels: skipping {lib} (needs {', '.join(missing)})")
                 continue
             if missing and not os.getenv("VLLM_XPU_MONO_SKIP_BUILD"):
                 raise ValueError(f"{lib} needs {', '.join(missing)}")
@@ -45,14 +45,14 @@ def extensions():
     if not result and (models or architectures):
         raise ValueError("No matching mono kernel implementations")
     if not result:
-        print("vllm-xpu-mono: Python-only install (no native kernels selected)")
+        print("vllm-xpu-mono-kernels: Python-only install (no native kernels selected)")
     return result
 
 
 class ModelLibrary(Extension):
     def __init__(self, model: str, implementation: str, lib_name: str):
         super().__init__(
-            f"vllm_xpu_mono.models.{model}.{implementation}.libmono_{lib_name}", sources=[]
+            f"vllm_xpu_mono_kernels.models.{model}.{implementation}.libmono_{lib_name}", sources=[]
         )
         self.lib_name = lib_name
 
@@ -76,19 +76,19 @@ class CMakeBuild(build_ext):
     def build_extension(self, ext):
         lib = ROOT / "build" / "models" / ext.lib_name / f"libmono_{ext.lib_name}.so"
         if not lib.exists():
-            raise RuntimeError(f"vllm-xpu-mono: {lib} was not built")
+            raise RuntimeError(f"vllm-xpu-mono-kernels: {lib} was not built")
         dest = Path(self.get_ext_fullpath(ext.name))
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(lib, dest)
 
 
 packages = [
-    "vllm_xpu_mono",
-    "vllm_xpu_mono.vllm_plugin",
-    "vllm_xpu_mono.models",
+    "vllm_xpu_mono_kernels",
+    "vllm_xpu_mono_kernels.vllm_plugin",
+    "vllm_xpu_mono_kernels.models",
 ]
 packages.extend(
-    f"vllm_xpu_mono.models.{pkg}"
+    f"vllm_xpu_mono_kernels.models.{pkg}"
     for pkg in find_packages(
         where=str(MODELS), exclude=("_*", "tests", "tests.*", "*.tests", "*.tests.*")
     )
@@ -96,7 +96,7 @@ packages.extend(
 
 setup(
     packages=packages,
-    package_dir={"vllm_xpu_mono.models": "models"},
+    package_dir={"vllm_xpu_mono_kernels.models": "models"},
     include_package_data=False,
     ext_modules=extensions(),
     cmdclass={"build_ext": CMakeBuild},

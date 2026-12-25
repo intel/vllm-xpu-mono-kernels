@@ -3,7 +3,7 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "vllm-xpu-mono"
+name = "vllm-xpu-mono-kernels"
 version = "0.1.0"
 description = "Specialized decode kernels for vLLM on Intel XPU"
 readme = "README.md"
@@ -14,4 +14,4 @@ dependencies = ["torch"]
 test = ["pytest"]
 
 [project.entry-points."vllm.general_plugins"]
-xpu_mono = "vllm_xpu_mono.vllm_plugin:register"
+xpu_mono = "vllm_xpu_mono_kernels.vllm_plugin:register"

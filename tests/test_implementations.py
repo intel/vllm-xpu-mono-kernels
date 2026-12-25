@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from vllm_xpu_mono import loader, registry
+from vllm_xpu_mono_kernels import loader, registry
 
 
 MODELS = Path(__file__).parents[1] / "models"
@@ -17,7 +17,7 @@ def test_implementation_packages(manifest):
     model = manifest.parent.name
     for name, cfg in json.loads(manifest.read_text())["libraries"].items():
         spec = registry.specs()[name]
-        package = f"vllm_xpu_mono.models.{model}.{cfg['implementation']}"
+        package = f"vllm_xpu_mono_kernels.models.{model}.{cfg['implementation']}"
         assert spec.package == package
         assert spec.isa == cfg["isa"]
         assert spec.runtime == f"{package}.runtime:Runtime"

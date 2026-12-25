@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from tests import mono_q3moe_30b_mxfp8_ref as ref
-from vllm_xpu_mono.models.qwen3_moe.mono_30b_mxfp8 import ops
+from vllm_xpu_mono_kernels.models.qwen3_moe.mono_30b_mxfp8 import ops
 
 DEVICE = int(os.environ.get("MONO_Q3MOE_TEST_DEVICE", "0"))
 

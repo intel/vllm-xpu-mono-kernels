@@ -6,10 +6,10 @@ All Qwen3-MoE variants live under ``models/qwen3_moe/`` (mirroring
 ``libmono_<name>.so`` and ``torch.ops.xpu_mono_<name>`` op namespace.
 """
 
-from vllm_xpu_mono.spec import MonoModelSpec
+from vllm_xpu_mono_kernels.spec import MonoModelSpec
 
 NAME = "qwen3_moe"
-_PKG = f"vllm_xpu_mono.models.{NAME}"
+_PKG = f"vllm_xpu_mono_kernels.models.{NAME}"
 
 SPEC_235B_MXFP4_TP4 = MonoModelSpec(
     name="qwen3_moe_235b_mxfp4_tp4_xe3p",

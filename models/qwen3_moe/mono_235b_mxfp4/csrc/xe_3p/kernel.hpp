@@ -195,12 +195,13 @@ using cnt_ref = sycl::atomic_ref<
     sycl::memory_scope::device,
     sycl::access::address_space::global_space>;
 inline uint32_t uc_load32(const uint32_t* p) {  // L1-uncached plain load
-  syclex::annotated_ptr<
-      const uint32_t,
-      decltype(syclex::properties{intelex::read_hint<intelex::cache_control<
-          intelex::cache_mode::uncached,
-          syclex::cache_level::L1>>})>
-      a(p);
+  // Xe3p falls back to the default policy for an L1-only hint.
+  using L = syclex::cache_level;
+  using M = intelex::cache_mode;
+  constexpr auto hint = intelex::read_hint<
+      intelex::cache_control<M::uncached, L::L1>,
+      intelex::cache_control<M::cached, L::L2>>;
+  syclex::annotated_ptr<const uint32_t, decltype(syclex::properties{hint})> a(p);
   return *a;
 }
 // The release fence makes this WG's global writes visible before the count.

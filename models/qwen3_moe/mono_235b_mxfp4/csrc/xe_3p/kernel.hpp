@@ -235,9 +235,11 @@ using h_ref = sycl::atomic_ref<
     sycl::memory_scope::device,
     sycl::access::address_space::global_space>;
 inline uint64_t sg_clock(uint64_t polls) {
-#ifdef MONO_Q3MOE_HAS_SG_CLOCK
+#if defined(MONO_Q3MOE_HAS_SG_CLOCK) && defined(__SYCL_DEVICE_ONLY__)
   (void)polls;
-  return syclex::clock<syclex::clock_scope::sub_group>();
+  // DPC++ 2026.2 filters out intel_gpu_cri kernels using the SYCL clock
+  // aspect. Emit the same SPIR-V subgroup clock read directly.
+  return __spirv_ReadClockKHR(static_cast<int>(syclex::clock_scope::sub_group));
 #else
   return polls << 10;
 #endif

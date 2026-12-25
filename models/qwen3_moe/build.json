@@ -13,6 +13,13 @@
         "VLLM_XPU_KERNELS_SRC"
       ],
       "implementation": "mono_30b_mxfp8"
+    },
+    "qwen3_moe_sdec_mxfp4_xe3p": {
+      "isa": "xe3p",
+      "requires_env": [
+        "VLLM_XPU_KERNELS_SRC"
+      ],
+      "implementation": "sdec_mxfp4"
     }
   }
 }
